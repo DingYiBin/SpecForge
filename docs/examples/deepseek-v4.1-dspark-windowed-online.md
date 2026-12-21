@@ -161,6 +161,25 @@ python scripts/check_deepseek_v4_1_dspark_checkpoint.py \
   --model-path /path/to/DeepSeek-V4.1-Flash-1017
 ```
 
+Capture roundtrip (the vllm-xyserve verification script is vendored as
+`tools/scripts/test_spec_capture.py`):
+
+```bash
+python tools/scripts/test_spec_capture.py \
+  --url http://<capture-server>:8000 \
+  --model dsv4.1-flash \
+  --protocol tcp \
+  --master <master-ip>:35551 \
+  --metadata http://<master-ip>:35880/metadata \
+  --num-tokens 43136 \
+  --cleanup
+```
+
+This sends a request through the capture server, waits for the Mooncake status
+object, and compares the fetched `token_ids` element-wise with the sent prompt.
+Use `--token-ids-file` with real tokens from `train.bin` when checking an exact
+parent; `--num-tokens 43136` is the quick long-prefill connectivity check.
+
 Transport/windowed unit tests:
 
 ```bash
