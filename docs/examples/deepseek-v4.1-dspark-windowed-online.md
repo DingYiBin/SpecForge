@@ -171,14 +171,18 @@ python tools/scripts/test_spec_capture.py \
   --protocol tcp \
   --master <master-ip>:35551 \
   --metadata http://<master-ip>:35880/metadata \
-  --num-tokens 43136 \
+  --num-tokens 1024 \
   --cleanup
 ```
 
 This sends a request through the capture server, waits for the Mooncake status
 object, and compares the fetched `token_ids` element-wise with the sent prompt.
 Use `--token-ids-file` with real tokens from `train.bin` when checking an exact
-parent; `--num-tokens 43136` is the quick long-prefill connectivity check.
+parent. `--num-tokens 1024` is the quick transport/status check. To validate the
+real 43136-token parent, first restart the capture server with the windowed
+capture config (`max-model-len` and `max-num-batched-tokens` at 43137), then use
+`--num-tokens 43136`. If the server reports a maximum context length of 32769,
+it is still running the old capture configuration.
 
 For a pure Mooncake master/transport check without a capture server, use the
 vendored `tools/scripts/test-mooncake-tcp.sh` in two terminals; the `put` side
