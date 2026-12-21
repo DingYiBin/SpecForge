@@ -299,6 +299,12 @@ pip install mooncake-transfer-engine
 pip install mooncake-transfer-engine-cuda13
 ```
 
+For a standalone training-side master, run
+`tools/scripts/start_mooncake_master.sh <host-ip>`; it starts `mooncake_master`
+on the default 35551/35880/35903 ports and prints the addresses to put in the
+typed deployment section. It is intended for external-service mode; do not
+also enable a capture-server-managed Mooncake master.
+
 Online configs require Mooncake. Stable endpoints may be supplied by the typed
 deployment section or the environment:
 

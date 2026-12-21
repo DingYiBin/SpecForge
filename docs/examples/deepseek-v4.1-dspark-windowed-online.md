@@ -86,6 +86,45 @@ For example, to take 10000 train / 500 validation rows from each dataset, add
 The train value `0` or an omitted flag means all remaining rows; validation
 `0` means no validation split.
 
+## Start the training-side Mooncake master
+
+A standalone launcher is vendored as `tools/scripts/start_mooncake_master.sh`
+(copied from the vllm-xyserve repository). Run it on the training/producer
+node, or on any host reachable by both SpecForge and the capture server:
+
+```bash
+export MOONCAKE_MASTER_BIN=/path/to/mooncake_master  # if it is not on PATH
+bash tools/scripts/start_mooncake_master.sh <master-ip>
+
+# status / stop
+bash tools/scripts/start_mooncake_master.sh status
+bash tools/scripts/start_mooncake_master.sh stop
+```
+
+The script prints the gRPC and metadata endpoints. Use the same values on both
+sides:
+
+```yaml
+# SpecForge recipe
+deployment:
+  disaggregated:
+    mooncake_master_server_addr: "<master-ip>:35551"
+    mooncake_metadata_server: "http://<master-ip>:35880/metadata"
+    mooncake_protocol: "tcp"
+
+# vllm-xyserve capture envs
+envs:
+  MOONCAKE_PROTOCOL: "tcp"
+  MOONCAKE_MASTER_SERVER_ADDR: "<master-ip>:35551"
+  MOONCAKE_METADATA_SERVER: "http://<master-ip>:35880/metadata"
+```
+
+Do not also enable `components.mooncake-master` in the vllm-xyserve deployment.
+The vllm-xyserve Ascend stack pins `mooncake-transfer-engine-npu` to
+`0.3.14.post1+bundled`; use the matching wheel for the master, trainer, and
+capture clients. The wheel does not bundle `libibverbs`/`libnl3`; install those
+OS packages on the master host if needed (`yum install libibverbs libnl3`).
+
 ## Run
 
 Start vLLM-xyserve and Mooncake first, then:
