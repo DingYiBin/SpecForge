@@ -180,6 +180,18 @@ object, and compares the fetched `token_ids` element-wise with the sent prompt.
 Use `--token-ids-file` with real tokens from `train.bin` when checking an exact
 parent; `--num-tokens 43136` is the quick long-prefill connectivity check.
 
+For a pure Mooncake master/transport check without a capture server, use the
+vendored `tools/scripts/test-mooncake-tcp.sh` in two terminals; the `put` side
+holds the object for 300 seconds:
+
+```bash
+# terminal A
+bash tools/scripts/test-mooncake-tcp.sh <master-ip> put
+
+# terminal B, within 300 seconds
+bash tools/scripts/test-mooncake-tcp.sh <master-ip> get
+```
+
 Transport/windowed unit tests:
 
 ```bash
