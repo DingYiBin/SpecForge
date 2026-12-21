@@ -110,6 +110,24 @@ def resume_contract(_config, draft_model, training_model):
     if str(training_model.dspark_loss_mode) == "kl":
         contract["dspark_loss_mode"] = "kl"
         contract["dspark_kl_loss_alpha"] = float(training_model.dspark_kl_loss_alpha)
+    if bool(getattr(draft_model.config, "hc_pre_from_prev_sublayer", False)):
+        from specforge.modeling.draft.deepseek_v4_dspark import (
+            resolve_dspark_target_attn_input,
+        )
+
+        contract["dspark_hc_pre_from_prev_sublayer"] = True
+        contract["dspark_q_head_norm"] = bool(
+            getattr(draft_model.config, "q_head_norm", True)
+        )
+        contract["dspark_target_attn_input"] = resolve_dspark_target_attn_input(
+            draft_model.config
+        )
+        contract["dspark_n_routed_experts"] = int(
+            getattr(draft_model.config, "dspark_n_routed_experts", 0) or 0
+        )
+        contract["dspark_num_experts_per_tok"] = int(
+            getattr(draft_model.config, "dspark_num_experts_per_tok", 0) or 0
+        )
     return contract
 
 

@@ -1061,16 +1061,41 @@ class LaunchPlanTest(unittest.TestCase):
         raw = cfg.model_dump()
         raw["data"] = {
             "parent_bin_path": "/data/tokens.bin",
+            "max_length": 1024,
             "windowed_online": {
                 "child_length": 1024,
                 "overlap": 128,
                 "children_per_parent": 48,
             },
         }
+        raw["training"]["strategy"] = "dspark"
+        raw["training"]["max_steps"] = 48
+        raw["runtime"] = {"producer_lease": 1}
+        raw["deployment"]["disaggregated"]["spill_root"] = "/shared/spill"
         raw["deployment"]["disaggregated"]["producer_segment_size"] = 1024
         if resume:
             raw["training"]["resume_from"] = "/checkpoint/latest"
         return Config.model_validate(raw)
+
+    def test_vllm_windowed_recipe_plans_external_capture(self):
+        recipe = (
+            Path(__file__).resolve().parents[2]
+            / "examples"
+            / "configs"
+            / "deepseek-v4.1-flash-dspark-windowed-online.yaml"
+        )
+        plan = _build_launch_plan(
+            Config.from_file(str(recipe)),
+            algorithm=builtin_algorithm_registry().resolve("dspark"),
+            config_path=str(recipe),
+            env=MOONCAKE_ENV,
+        )
+        self.assertEqual(plan.role, "both")
+        self.assertEqual(
+            [command.label for command in plan.commands],
+            ["producer", "consumer"],
+        )
+        self.assertEqual(plan.services, ())
 
     def test_windowed_resume_auto_spawns_both_roles(self):
         # Windowed-online resume is checkpoint-driven (start_parent replay
@@ -1083,7 +1108,7 @@ class LaunchPlanTest(unittest.TestCase):
         )
         self.assertEqual(plan.role, "both")
         self.assertEqual(
-            [command.role for command in plan.commands],
+            [command.label for command in plan.commands],
             ["producer", "consumer"],
         )
 

@@ -34,7 +34,9 @@ class PrepareHiddenStatesCaptureLayersTest(unittest.TestCase):
         load.assert_not_called()
 
     def test_build_uses_dedicated_offline_loader(self):
-        config = SimpleNamespace(num_hidden_layers=32, dtype=None)
+        config = SimpleNamespace(
+            num_hidden_layers=32, dtype=None, model_type="qwen3"
+        )
         args = SimpleNamespace(
             target_model_path="target",
             trust_remote_code=True,
@@ -62,7 +64,9 @@ class PrepareHiddenStatesCaptureLayersTest(unittest.TestCase):
         self.assertEqual(load.call_args.args, ("target",))
         self.assertNotIn("device", load.call_args.kwargs)
         self.assertNotIn("cache_dir", load.call_args.kwargs)
-        target.set_capture_layers.assert_called_once_with([2, 7, 19])
+        target.set_capture_layers.assert_called_once_with(
+            [2, 7, 19], capture_method="eagle3"
+        )
 
 
 class PrepareHiddenStatesVocabMappingTest(unittest.TestCase):

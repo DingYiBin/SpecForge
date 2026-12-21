@@ -138,10 +138,10 @@ def _validate_training_topology(
                 "online training requires deployment.mode=disaggregated; "
                 "colocated online training is no longer supported"
             )
-        if cfg.model.target_backend != "sglang":
+        if cfg.model.target_backend not in ("sglang", "vllm"):
             raise ValueError(
-                "online training uses an external SGLang capture server and "
-                "requires model.target_backend=sglang"
+                "online training uses an external capture server and requires "
+                "model.target_backend=sglang or model.target_backend=vllm"
             )
         deployment = cfg.deployment.disaggregated
         if deployment is None or deployment.backend != "mooncake":

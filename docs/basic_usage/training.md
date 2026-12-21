@@ -65,9 +65,10 @@ When it is greater than one, the CLI starts torch distributed itself:
 specforge train -c examples/configs/qwen3-30b-a3b-eagle3-online.yaml
 ```
 
-Online target inference never runs in the trainer. A patched SGLang server owns
-target parallelism and publishes captured features through Mooncake; every
-consumer rank is data parallel. Offline runs shard fixed feature references
+Online target inference never runs in the trainer. An external capture server
+(patched SGLang or vLLM-xyserve) owns target parallelism and publishes captured
+features through Mooncake; every consumer rank is data parallel. Offline runs
+shard fixed feature references
 across trainer ranks and may additionally use EAGLE3 USP. See
 [Parallel topologies](#parallel-topologies) for the exact constraints.
 
@@ -207,6 +208,8 @@ The checked-in examples are the canonical starting points:
 | EAGLE3 offline disaggregated | [`qwen3-8b-eagle3-offline-disaggregated.yaml`](../../examples/configs/qwen3-8b-eagle3-offline-disaggregated.yaml) |
 | Ascend NPU DFlash online | [`qwen3.5-4b-dflash-online-npu.yaml`](../../examples/configs/qwen3.5-4b-dflash-online-npu.yaml) |
 | Ascend NPU Domino online | [`qwen3.5-4b-domino-online-npu.yaml`](../../examples/configs/qwen3.5-4b-domino-online-npu.yaml) |
+| DeepSeek-V4.1 Flash DSpark offline | [`deepseek-v4.1-flash-dspark-offline-smoke.yaml`](../../examples/configs/deepseek-v4.1-flash-dspark-offline-smoke.yaml) |
+| DeepSeek-V4.1 Flash DSpark windowed online | [`deepseek-v4.1-flash-dspark-windowed-online.yaml`](../../examples/configs/deepseek-v4.1-flash-dspark-windowed-online.yaml) |
 | Ascend NPU DSpark offline | [`deepseek-v4-flash-dspark-offline-npu.yaml`](../../examples/configs/deepseek-v4-flash-dspark-offline-npu.yaml) |
 | Ascend NPU GLM-5.2 DSpark offline | [`glm-5.2-dspark-offline-npu.yaml`](../../examples/configs/glm-5.2-dspark-offline-npu.yaml) |
 
@@ -220,7 +223,7 @@ more storage.
 
 | Mode | Target during training | Disk use | Data config |
 | --- | --- | --- | --- |
-| Online | External/managed SGLang capture server | Low | `train_data_path` or `prompts_path` |
+| Online | External SGLang/vLLM-xyserve or managed SGLang capture server | Low | `train_data_path`, `prompts_path`, or windowed `parent_bin_path` |
 | Offline | Not loaded by the trainer | High | `hidden_states_path` |
 
 Prepare raw datasets and offline features as described in [Data
@@ -231,7 +234,7 @@ launching it.
 
 The unified runtime supports text training in these combinations:
 
-| Strategy | SGLang server online | Local/dataflow offline | Disaggregated offline |
+| Strategy | External server online | Local/dataflow offline | Disaggregated offline |
 | --- | --- | --- | --- |
 | EAGLE3 | Yes, consumer DP | Yes, DP + USP | Yes, consumer DP |
 | DFlash | Yes, consumer DP | Yes, DP | Yes, consumer DP |
@@ -274,7 +277,7 @@ publishes the exact schedule horizon and the consumer trains to EOF.
 
 The launcher creates every process group from the typed run config:
 
-- Online target TP/EP belongs to each external SGLang capture server, not the
+- Online target TP/EP belongs to each external capture server, not the
   trainer. Online consumers keep `training.tp_size` and both SP sizes at 1;
   every trainer rank receives a disjoint feature stream.
 - Offline consumers also keep `training.tp_size` at 1. Without USP, every
@@ -381,8 +384,8 @@ HF + SDPA recipes are the portable baseline. PyTorch exposes ROCm devices
 through its `torch.cuda` API and distributed runs use NCCL.
 
 For Ascend, install the vendor-matched PyTorch and `torch_npu` packages first.
-The checked-in NPU recipes use an external NPU-compatible SGLang capture server
-and SDPA consumers. A four-device launch is:
+The checked-in NPU recipes use an external NPU-compatible capture server
+(SGLang or vLLM-xyserve) and SDPA consumers. A four-device launch is:
 
 ```bash
 export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3
@@ -405,7 +408,8 @@ command. Split deployments use the same config with `--role producer` or
 The optional `examples/disagg/run_online.sh` and `run_offline.sh` files are thin
 delegates, not topology wrappers. See the
 [disaggregated training guide](disaggregated_training.md) for external
-Mooncake/SGLang prerequisites, freshness rules, and both launch forms.
+Mooncake and capture-server prerequisites, freshness rules, and both launch
+forms.
 
 ## Checkpoints and resume
 

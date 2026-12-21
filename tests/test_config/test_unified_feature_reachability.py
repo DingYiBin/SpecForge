@@ -129,6 +129,7 @@ EXPECTED_TRACKING = {
 
 LEGACY_DIST_TIMEOUT_OVERRIDES = {
     "deepseek-v4-flash-dspark-offline-smoke.yaml": 120,
+    "deepseek-v4.1-flash-dspark-offline-smoke.yaml": 120,
     "deepseek-v3-671b-eagle3-online.yaml": 60,
     "glm-5.2-dspark-offline-npu.yaml": 120,
     "glm-5.2-dspark-offline-smoke.yaml": 120,
@@ -156,7 +157,7 @@ class UnifiedFeatureReachabilityTest(unittest.TestCase):
             for path in EXAMPLE_CONFIG_DIR.glob("*.yaml")
             if not path.name.startswith(".")
         )
-        self.assertEqual(len(paths), 63)
+        self.assertEqual(len(paths), 65)
 
         resolved_runs = {
             path.name: resolve_run(Config.from_file(str(path))) for path in paths
@@ -208,7 +209,7 @@ class UnifiedFeatureReachabilityTest(unittest.TestCase):
                 continue
             with self.subTest(config=filename, contract="server-only online"):
                 self.assertEqual(config.deployment.mode, "disaggregated")
-                self.assertEqual(config.model.target_backend, "sglang")
+                self.assertIn(config.model.target_backend, ("sglang", "vllm"))
                 self.assertEqual(config.model.input_modality, "text")
 
     def test_compact_teacher_reaches_the_eagle3_step_provider(self):

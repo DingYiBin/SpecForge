@@ -88,7 +88,7 @@ class _ParentSource:
 class _TrackingSpillStore(WindowedFileSpillStore):
     def __init__(self, root):
         super().__init__(
-            _mooncake=MooncakeFeatureStore(
+            mooncake=MooncakeFeatureStore(
                 store=_FakeMooncakeStore(), store_id="run"
             ),
             spill_root=root,

@@ -104,18 +104,84 @@ class OfflineSGLangCaptureBackend:
         model_runner.init_cuda_graphs()
         wrap_offline_eagle3_logits_processors(
             model_runner.model,
-            prefer_aux_hidden_states=(
-                model_runner.model.__class__.__name__ == "DeepseekV4ForCausalLM"
-            ),
+            prefer_aux_hidden_states=cls._is_deepseek_v4_target(model_runner),
         )
         return cls(model_runner)
 
-    def set_eagle3_capture_layers(self, layer_ids: Optional[List[int]] = None) -> None:
-        model = self.model_runner.model
-        if hasattr(model, "set_eagle3_layers_to_capture"):
-            model.set_eagle3_layers_to_capture(layer_ids)
-            return
+    @staticmethod
+    def _target_model_configs(model_runner):
+        model = model_runner.model
+        configs = []
+        for owner in (
+            getattr(model_runner, "model_config", None),
+            getattr(model, "config", None),
+        ):
+            if owner is None:
+                continue
+            configs.append(owner)
+            hf_config = getattr(owner, "hf_config", None)
+            if hf_config is not None:
+                configs.append(hf_config)
+        return configs
+
+    @classmethod
+    def _target_uses_attn_input(cls, model_runner) -> bool:
+        from specforge.modeling.draft.deepseek_v4_dspark import (
+            resolve_dspark_target_attn_input,
+        )
+
+        for config in cls._target_model_configs(model_runner):
+            if resolve_dspark_target_attn_input(config):
+                return True
+        return False
+
+    @classmethod
+    def _is_deepseek_v4_target(cls, model_runner) -> bool:
+        model = model_runner.model
         if model.__class__.__name__ == "DeepseekV4ForCausalLM":
+            return True
+        for config in cls._target_model_configs(model_runner):
+            text_config = getattr(config, "text_config", config)
+            model_type = getattr(text_config, "model_type", None) or getattr(
+                config, "model_type", None
+            )
+            if model_type in (
+                "deepseek_v4",
+                "deepseek_v41",
+                "deepseek_v41_text",
+            ):
+                return True
+        return False
+
+    def set_capture_layers(
+        self,
+        layer_ids: Optional[List[int]] = None,
+        *,
+        capture_method: str = "eagle3",
+    ) -> None:
+        model = self.model_runner.model
+        setter_names = {
+            "eagle3": "set_eagle3_layers_to_capture",
+            "dspark": "set_dspark_layers_to_capture",
+        }
+        setter_name = setter_names.get(capture_method)
+        if setter_name is None:
+            raise ValueError(
+                "offline SGLang capture method must be 'eagle3' or 'dspark', "
+                f"got {capture_method!r}"
+            )
+        setter = getattr(model, setter_name, None)
+        if callable(setter):
+            setter(layer_ids)
+            return
+        if self._is_deepseek_v4_target(self.model_runner):
+            if self._target_uses_attn_input(self.model_runner):
+                raise RuntimeError(
+                    "DeepSeek-V4.1 DSpark target capture requires SGLang's "
+                    "native set_dspark_layers_to_capture hook (attention-input "
+                    "capture). This SGLang build does not expose it; upgrade "
+                    "SGLang to a DeepSeek-V4.1-capable release."
+                )
             self._set_deepseek_v4_capture_layers(model, layer_ids)
             return
         raise AttributeError(
@@ -123,9 +189,12 @@ class OfflineSGLangCaptureBackend:
             "capture"
         )
 
+    def set_eagle3_capture_layers(self, layer_ids: Optional[List[int]] = None) -> None:
+        self.set_capture_layers(layer_ids, capture_method="eagle3")
+
     @staticmethod
     def _set_deepseek_v4_capture_layers(model, layer_ids: Optional[List[int]]) -> None:
-        """Capture collapsed mHC outputs from selected DeepSeek-V4 layers."""
+        """Capture collapsed post-layer mHC outputs for DeepSeek-V4 drafts."""
 
         if not layer_ids:
             raise ValueError("DeepSeek-V4 capture requires explicit layer ids")

@@ -350,6 +350,58 @@ class MooncakeFeatureStore(FeatureStore):
             return False
         return rc is None or int(rc) == 0
 
+    # -- raw external-capture status / extra features ----------------------
+    def read_raw_bytes(self, key: str, *, size: int) -> Optional[bytes]:
+        """Read one fixed-size raw object, or ``None`` when it is absent.
+
+        vLLM-xyserve writes its capture commit status as a fixed-size JSON
+        byte buffer under a namespace separate from tensor features. This
+        helper keeps that protocol out of the tensor FeatureStore API.
+        """
+        self.auth.check(self._credential)
+        if size <= 0:
+            raise ValueError("raw object size must be positive")
+        with self._lock:
+            if not self._store_exists(key):
+                return None
+        out = torch.empty(int(size), dtype=torch.uint8)
+        self._store_get_tensor(key, out)
+        return bytes(out.tolist())
+
+    def remove_raw_key(self, key: str) -> bool:
+        """Best-effort removal of an object outside the tensor-key layout."""
+        self.auth.check(self._credential)
+        with self._lock:
+            return self._store_remove(key)
+
+    def write_external_features(
+        self,
+        sample_id: str,
+        *,
+        generation: int,
+        tensors: Dict[str, torch.Tensor],
+    ) -> None:
+        """Write extra features into an externally-produced sample generation.
+
+        The capture server writes the heavy target tensors; the client adds
+        local tensors such as ``input_ids`` and ``loss_mask`` under the same
+        ``(sample_id, generation)`` so one :class:`SampleRef` commits them
+        atomically. The caller tracks the union of names as a provisional
+        external attempt before writing.
+        """
+        self.auth.check(self._credential)
+        gen = int(generation)
+        if gen < 1:
+            raise ValueError("generation must be a positive integer")
+        if not tensors:
+            raise ValueError("write_external_features requires at least one tensor")
+        staged = {
+            str(name): value.detach().cpu().contiguous()
+            for name, value in tensors.items()
+        }
+        for name, tensor in staged.items():
+            self._store_put_tensor(self._tkey(sample_id, gen, name), tensor)
+
     # -- write -------------------------------------------------------------
     def put(
         self,

@@ -1,6 +1,6 @@
 model:
   target_model_path: /public/llm_models/Qwen/Qwen3.8-Flash-Next
-  draft_model_config: /public/workspace/dspark/SpecForge/configs/qwen3.8-flash-next-dspark.json
+  draft_model_config: configs/qwen3.8-flash-next-dspark.json
   torch_dtype: bfloat16
   embedding_key: model.language_model.embed_tokens.weight
   lm_head_key: lm_head.weight

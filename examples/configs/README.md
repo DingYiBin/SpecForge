@@ -32,10 +32,11 @@ target hidden states are concatenated and projected. It remains registered as
 the `eagle3` strategy; EAGLE3.1 is a draft-model configuration variant, not a
 second runtime or launch path.
 
-The filename is the index: `*-online.yaml` performs SGLang server capture while
-training, `*-offline.yaml` consumes precomputed features, and
-`*-disaggregated.yaml` highlights a producer/consumer topology. Every online
-recipe is disaggregated even when its historical filename only says `online`.
+The filename is the index: `*-online.yaml` performs external server capture while
+training (`target_backend: sglang` or `vllm`), `*-offline.yaml` consumes
+precomputed features, and `*-disaggregated.yaml` highlights a producer/consumer
+topology. Every online recipe is disaggregated even when its historical
+filename only says `online`.
 VLM training is not supported, so the catalog contains text-only recipes.
 
 The `qwen3-8b-dflash-1server-dp7-disaggregated.yaml`,
@@ -141,7 +142,8 @@ should make their training strategy and topology explicit.
 | `model.draft_block_size` | `null` | Positive DFlash block-size override; generated DFlash configs default to 16. |
 | `model.moe_train_group_size` | `null` | Positive routed-expert group size for DSpark MoE FSDP wrapping. |
 | `model.attention_chunk_size` | `null` | Positive dense-attention query chunk size; lower it to reduce GLM/DeepSeek DSpark activation peaks. |
-| `model.target_backend` | `sglang` | `sglang` is the only accepted value; retired `hf`/`custom` names fail at config load. Offline feature consumers do not instantiate a target inference backend. |
+| `model.target_backend` | `sglang` | `sglang` or `vllm`. `vllm` selects the vLLM-xyserve OpenAI-completions + Mooncake-status capture transport and requires an externally managed server; retired `hf`/`custom` names fail at config load. Offline feature consumers do not instantiate a target inference backend. |
+| `model.served_model_name` | `null` | OpenAI `model` name for an external vLLM capture server. Defaults to `model.target_model_path`. |
 | `model.input_modality` | `text` | The provider modality. The unified runtime supports text only; VLM modalities such as `qwen2_5_vl` are rejected. |
 | `model.shard_target_output` | `false` | Retained for config migration; leave it false on the server-only online path. |
 | `model.trust_remote_code` | `false` | Enable only for model repositories that require custom loading code. |
@@ -368,6 +370,7 @@ unless tuning throughput or memory pressure.
 | Field | Default | What to write |
 | --- | --- | --- |
 | `runtime.producer_lease` | `8` | Prompts leased to a rollout worker at once. |
+| `runtime.producer_workers` | `null` | Optional number of concurrent windowed producer workers. Each leases one parent; workers × children_per_parent must fit the in-flight high watermark. |
 | `runtime.in_flight_high_watermark` | `256` | Pause production at this many committed, unacknowledged refs. |
 | `runtime.in_flight_low_watermark` | `192` | Resume production at or below this count; it cannot exceed the high watermark. |
 | `runtime.resident_high_watermark_bytes` | `null` | Optional byte-level pause threshold. |
@@ -405,7 +408,9 @@ unless tuning throughput or memory pressure.
 - Offline feature consumers require `training.tp_size: 1`. Non-USP ranks each
   consume a disjoint data shard; USP peers share a sequence within their SP
   group while draft-DP groups remain disjoint.
-- Online disaggregated runs require `model.target_backend: sglang` and
+- Online disaggregated runs require `model.target_backend: sglang` (patched
+  SGLang capture API) or `model.target_backend: vllm` (vLLM-xyserve capture
+  protocol), and
   `backend: mooncake`. When both step fields are omitted, the producer publishes
   the finite prompt plan's optimizer horizon and the consumer trains to EOF;
   `max_steps` remains an optional hard cap. Every trainer rank is data parallel,

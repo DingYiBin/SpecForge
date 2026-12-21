@@ -1,0 +1,136 @@
+# DeepSeek-V4.1 Flash DSpark windowed online training
+
+This recipe trains only the three DeepSeek-V4.1 `mtp.*` DSpark layers from a
+streaming int32 token ring. One long parent prompt is captured by an external
+vLLM-xyserve server and fanned out by the SpecForge producer into overlapping
+1024-token child windows. The default geometry is 48 children with overlap 128:
+
+```text
+parent_length = 1024 + (48 - 1) * (1024 - 128) = 43136 tokens
+```
+
+The draft config is `configs/deepseek-v4.1-flash-dspark.json`. The complete
+recipe is `examples/configs/deepseek-v4.1-flash-dspark-windowed-online.yaml`.
+
+## Inference-side prerequisite (vLLM-xyserve)
+
+Use a DeepSeek-V4.1-capable vLLM-xyserve build and enable its spec-capture
+path (`VLLM_XYSERVE_ENABLE_SPEC_CAPTURE=1`). The capture deployment must:
+
+- disable chunked prefill, prefix caching, and V4.1 bounded replay;
+- not attach a KV connector;
+- set `max-model-len` and `max-num-batched-tokens` to at least 43137;
+- set `V41_AUX_CAPTURE_BF16=1` (recommended for the long parent);
+- use the same Mooncake master/metadata/protocol as SpecForge;
+- expose the OpenAI model name configured as `model.served_model_name`;
+- when using the vLLM-xyserve deploy proxy, raise
+  `VLLM_XYSERVE_PROXY_FORWARD_TIMEOUT_S` (the example uses 900 seconds) so the
+  long non-streaming prefill is not cut off at the 300-second default.
+
+The matching vllm-xyserve example is
+`examples/configs/deepseek-v4.1-flash_w4a8_mix_windowed_capture.yaml` in the
+vllm-xyserve repository. It sets `max-num-seqs: 1` because the windowed
+producer keeps one parent capture in flight by default.
+
+The request protocol is vLLM-xyserve-native: SpecForge sends one
+`/v1/completions` request per parent with
+`vllm_xargs.spec_capture` and polls the Mooncake status object written by the
+server. It does not use the SGLang `/generate` + `meta_info["spec_capture"]`
+transport.
+
+## Build the token bin
+
+`data.parent_bin_path` must be a flat little-endian int32 token ring. The
+checked-in helper samples train and validation conversations from the local
+open-perfectblend parquet files and the train_3.5M_CN JSONL file, normalizes
+ShareGPT roles (`human`/`gpt`/`assistant`) to DS4.1 roles, applies the official
+DeepSeek-V4.1 chat template, shuffles whole conversations, and concatenates
+them into `train.bin` and `val.bin`:
+
+```bash
+python scripts/prepare_dsv41_chat_bin.py \
+  --model-path /path/to/DeepSeek-V4.1-Flash-1017 \
+  --open-perfectblend-path /mnt/d/datasets/open-perfectblend \
+  --cn-path /mnt/d/datasets/train_3.5M_CN/train_3.5M_CN.json \
+  --output-dir /mnt/d/datasets/dsv41-windowed \
+  --validation-ratio 0.02 \
+  --seed 42
+```
+
+The helper writes:
+
+- `train.bin` / `val.bin`: flat `<i4` token streams, directly usable as
+  `data.parent_bin_path`;
+- `train.idx` / `val.idx`: optional `<i8` per-conversation offsets (disable
+  with `--no-write-index`);
+- `metadata.json`: source row counts, split sizes, token totals, seed, and the
+  template mode.
+
+Because the source datasets have no `reasoning_content`, the default template
+mode is `thinking_mode=chat`. Use `--thinking-mode thinking` to exercise the
+DS4.1 thinking-mode rendering. By default train uses every row remaining after
+the validation split, so the mixture follows the source dataset sizes; pass
+`--train-samples-per-dataset` to cap or balance the two sources.
+
+`--train-samples-per-dataset` and `--val-samples-per-dataset` each accept one
+or two integers:
+
+- one value: the same count for both datasets;
+- two values: first for open-perfectblend, second for train_3.5M_CN.
+
+For example, to take 10000 train / 500 validation rows from each dataset, add
+`--train-samples-per-dataset 10000 --val-samples-per-dataset 500`. To take
+10000 open-perfectblend rows and 20000 train_3.5M_CN rows, add
+`--train-samples-per-dataset 10000 20000 --val-samples-per-dataset 500 1000`.
+
+The train value `0` or an omitted flag means all remaining rows; validation
+`0` means no validation split.
+
+## Run
+
+Start vLLM-xyserve and Mooncake first, then:
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
+uv run --active --no-sync specforge train \
+  --config examples/configs/deepseek-v4.1-flash-dspark-windowed-online.yaml \
+  model.target_model_path=/path/to/DeepSeek-V4.1-Flash-1017 \
+  model.draft_checkpoint_path=/path/to/DeepSeek-V4.1-Flash-1017 \
+  model.served_model_name=dsv4.1-flash \
+  data.parent_bin_path=/mnt/d/datasets/dsv41-windowed/train.bin \
+  deployment.disaggregated.server_urls='["http://<capture-server>:8000"]' \
+  deployment.disaggregated.mooncake_master_server_addr=<master>:35551 \
+  deployment.disaggregated.mooncake_metadata_server=http://<master>:35880/metadata
+```
+
+`deployment.disaggregated.spill_root` must be shared by the producer and every
+trainer rank. With one node, a node-local `/tmp` tmpfs is the intended path.
+Children are written as `{spill_root}/{run_id}/{sample_id}.ckpt` and mmapped by
+the trainer ranks; Mooncake carries only the parent.
+
+The producer writes `input_ids`, `loss_mask`, and the vLLM-xyserve target
+features (`hidden_states` = V4.1 attention-input mHC mean, and
+`target_last_hidden_states`) into one sample generation before adopting the
+parent ref. The windowed fan-out then writes independent spill-file children.
+
+## Verify
+
+Weight-free draft/key check:
+
+```bash
+python scripts/check_deepseek_v4_1_dspark_checkpoint.py \
+  --model-path /path/to/DeepSeek-V4.1-Flash-1017
+```
+
+Transport/windowed unit tests:
+
+```bash
+python -m pytest \
+  tests/test_runtime/test_xyserve_capture.py \
+  tests/test_runtime/test_windowed_capture.py -q
+```
+
+A 43k-token parent must fit in one prefill on the capture server. If the
+first request fails with a status error mentioning chunked prefill, prefix
+cache, or bounded replay, re-check the vLLM-xyserve capture deployment flags;
+SpecForge rejects a captured sequence whose length differs from the parent.

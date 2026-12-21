@@ -57,6 +57,12 @@ class ServerOnlyOnlineConfigTest(unittest.TestCase):
             ):
                 Config.model_validate(_online_payload(backend=backend))
 
+    def test_vllm_external_capture_backend_is_accepted(self):
+        config = Config.model_validate(_online_payload(backend="vllm"))
+        self.assertEqual(config.model.target_backend, "vllm")
+        resolved = resolve_run(config)
+        self.assertEqual(resolved.config.model.target_backend, "vllm")
+
     def test_vlm_is_explicitly_unsupported(self):
         config = Config.model_validate(_online_payload(modality="qwen2_5_vl"))
         self.assertEqual(config.model.input_modality, "qwen2_5_vl")
@@ -99,7 +105,7 @@ class ServerOnlyOnlineConfigTest(unittest.TestCase):
                 continue
             online_recipes.append(path.name)
             self.assertEqual(payload["deployment"]["mode"], "disaggregated")
-            self.assertEqual(payload["model"]["target_backend"], "sglang")
+            self.assertIn(payload["model"]["target_backend"], ("sglang", "vllm"))
             self.assertFalse(payload["model"].get("shard_target_output", False))
             self.assertEqual(
                 payload["deployment"]["disaggregated"]["backend"], "mooncake"

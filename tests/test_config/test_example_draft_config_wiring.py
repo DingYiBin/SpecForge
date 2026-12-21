@@ -49,12 +49,19 @@ class ExampleDraftConfigWiringTest(unittest.TestCase):
                 draft_provider = algorithm.providers.model.draft_config
                 self.assertTrue(draft_config.is_file(), draft_config)
                 payload = json.loads(draft_config.read_text())
-                self.assertEqual(
-                    payload.get("architectures"),
-                    [draft_provider.architecture],
+                architectures = payload.get("architectures")
+                self.assertEqual(len(architectures or []), 1)
+                compatible = getattr(
+                    draft_provider,
+                    "compatible_architectures",
+                    {draft_provider.architecture},
                 )
+                self.assertIn(architectures[0], compatible)
                 expected_auto_model = draft_provider.expected_auto_map_model
-                if expected_auto_model is not None:
+                if (
+                    expected_auto_model is not None
+                    and architectures[0] == draft_provider.architecture
+                ):
                     self.assertEqual(
                         payload.get("auto_map", {}).get("AutoModel"),
                         expected_auto_model,

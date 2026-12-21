@@ -1,0 +1,93 @@
+# DeepSeek-V4.1 Flash DSpark windowed online training.
+#
+# The vLLM-xyserve capture server writes one long parent capture
+# (48 overlapping 1024-token children; parent length 43136). SpecForge fans the
+# parent out into spill-file children on the producer node. The server must be
+# launched with a DeepSeek-V4.1-capable vLLM-xyserve build, its spec-capture
+# switch enabled, and max-model-len/max-num-batched-tokens >= 43137.
+model:
+  target_model_path: "/path/to/DeepSeek-V4.1-Flash-1017"
+  draft_model_config: "configs/deepseek-v4.1-flash-dspark.json"
+  draft_checkpoint_path: "/path/to/DeepSeek-V4.1-Flash-1017"
+  target_backend: "vllm"
+  # Must match vLLM-xyserve's --served-model-name.
+  served_model_name: "dsv4.1-flash"
+  embedding_key: "embed.weight"
+  lm_head_key: "head.weight"
+  torch_dtype: "bfloat16"
+  trust_remote_code: true
+  moe_train_group_size: 16
+  attention_chunk_size: 64
+
+data:
+  # Flat little-endian int32 token ring. One parent is 43136 tokens.
+  # Build with scripts/prepare_dsv41_chat_bin.py (writes train.bin/val.bin).
+  parent_bin_path: "/path/to/train.bin"
+  max_length: 1024
+  windowed_online:
+    child_length: 1024
+    overlap: 128
+    children_per_parent: 48
+    shuffle_parents: true
+    wrap_around: true
+  dataloader_num_workers: 0
+
+training:
+  strategy: "dspark"
+  num_epochs: 1
+  attention_backend: "eager"
+  fsdp_sharding: "FULL_SHARD"
+  batch_size: 1
+  accumulation_steps: 1
+  learning_rate: 1.0e-5
+  warmup_ratio: 0.0
+  max_grad_norm: 0.5
+  tp_size: 1
+  num_anchors: 64
+  dspark_loss_mode: "original"
+  dspark_ce_loss_alpha: 0.1
+  dspark_l1_loss_alpha: 0.9
+  dspark_confidence_head_alpha: 1.0
+  activation_checkpointing: "attention"
+  # DP=8: 960 optimizer steps consume 7680 children = 160 parent groups.
+  max_steps: 9600
+  total_steps: 9600
+  save_interval: 960
+  log_interval: 50
+  dist_timeout: 30
+  seed: 42
+
+runtime:
+  producer_lease: 1
+  in_flight_high_watermark: 96
+  in_flight_low_watermark: 48
+  resident_high_watermark_bytes: 1073741824
+  resident_low_watermark_bytes: 0
+  # Two 43k-token parent groups fan out to ~4 GiB of bf16 child files.
+  feature_store_max_resident_bytes: 8589934592
+
+run_id: "deepseek-v4.1-dspark-windowed-online"
+output_dir: "outputs/deepseek-v4.1-dspark-windowed-online"
+
+tracking:
+  report_to: tensorboard
+
+deployment:
+  mode: "disaggregated"
+  trainer:
+    nnodes: 1
+    nproc_per_node: 8
+  disaggregated:
+    control_dir: outputs/deepseek-v4.1-dspark-windowed-online/control
+    consumer_state_dir: outputs/deepseek-v4.1-dspark-windowed-online/consumer-state
+    backend: "mooncake"
+    # Children are written here as flat .ckpt files and mmapped by trainer ranks.
+    spill_root: /tmp/specforge-spill
+    producer_segment_size: 4294967296
+    client_buffer_size: 1073741824
+    # vLLM-xyserve OpenAI API endpoint (deploy proxy or direct server).
+    server_urls:
+      - http://127.0.0.1:8000
+    mooncake_metadata_server: http://127.0.0.1:35880/metadata
+    mooncake_master_server_addr: 127.0.0.1:35551
+    mooncake_protocol: tcp

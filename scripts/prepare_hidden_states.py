@@ -66,6 +66,7 @@ from specforge.distributed import (
     init_distributed,
     is_tp_rank_0,
 )
+from specforge.modeling.target.offline_config import load_offline_target_config
 from specforge.offline_capture import (
     OfflineEagle3SGLangCapture,
     load_offline_eagle3_capture,
@@ -416,6 +417,7 @@ def _resolve_capture_layers(
     strategy: str = "eagle3",
     draft_model_config: str = "",
 ) -> List[int]:
+    text_config = getattr(model_config, "text_config", model_config)
     if value is None:
         if strategy == "dspark":
             payload = _load_draft_config(draft_model_config)
@@ -427,7 +429,7 @@ def _resolve_capture_layers(
                     "in --draft-model-config or an explicit --capture-layers value"
                 )
         else:
-            num_layers = model_config.num_hidden_layers
+            num_layers = int(text_config.num_hidden_layers)
             layers = [1, num_layers // 2 - 1, num_layers - 4]
     else:
         try:
@@ -440,7 +442,7 @@ def _resolve_capture_layers(
         raise ValueError(
             "offline EAGLE3 capture requires three distinct non-negative layers"
         )
-    num_layers = int(model_config.num_hidden_layers)
+    num_layers = int(text_config.num_hidden_layers)
     if (
         not layers
         or len(set(layers)) != len(layers)
@@ -477,13 +479,16 @@ def build_target_model(
     if model_type is None:
         raw_target_config = _raw_target_config(args)
         model_type = raw_target_config.get("model_type")
-    if model_type == "deepseek_v4":
+    if model_type in ("deepseek_v4", "deepseek_v41", "deepseek_v41_text"):
         if expert_dtype is None:
             raw_target_config = raw_target_config or _raw_target_config(args)
-            expert_dtype = raw_target_config.get("expert_dtype")
-        # SGLang 0.5.14's DeepSeek-V4 pool uses FP8 NoPE KV and keeps only 10%
-        # of max_total_tokens for SWA by default, which is too small for this
-        # full-sequence offline prefill.
+            quant = raw_target_config.get("quantization_config") or {}
+            expert_dtype = raw_target_config.get("expert_dtype") or quant.get(
+                "expert_dtype"
+            )
+        # SGLang's DeepSeek-V4 pool uses FP8 NoPE KV and keeps only 10% of
+        # max_total_tokens for SWA by default, which is too small for this
+        # full-sequence offline prefill. V4.1 uses the same pool layout.
         sglang_kwargs.update(
             kv_cache_dtype="fp8_e4m3",
             swa_full_tokens_ratio=1.0,
@@ -509,7 +514,9 @@ def build_target_model(
         trust_remote_code=args.trust_remote_code,
         **sglang_kwargs,
     )
-    target_model.set_capture_layers(capture_layers)
+    target_model.set_capture_layers(
+        capture_layers, capture_method=getattr(args, "strategy", "eagle3")
+    )
     return target_model
 
 
@@ -912,7 +919,7 @@ def main():
     print_args_with_dots(args)
 
     # Build target model (with TP)
-    target_model_config = AutoConfig.from_pretrained(
+    target_model_config = load_offline_target_config(
         args.target_model_path, trust_remote_code=args.trust_remote_code
     )
     target_text_config = getattr(

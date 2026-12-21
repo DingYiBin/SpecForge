@@ -636,6 +636,54 @@ def _build_offline(
     )
 
 
+def _build_capture_adapters(
+    cfg: Config,
+    *,
+    algorithm: AlgorithmRegistration,
+    store,
+    capture_schema,
+    input_adapter,
+):
+    from specforge.inference.adapters.server_capture import (
+        SGLangServerCaptureAdapter,
+    )
+
+    if cfg.model.target_backend == "vllm":
+        from specforge.inference.adapters.xyserve_capture import (
+            XyServeServerCaptureAdapter,
+        )
+
+        model_name = cfg.model.served_model_name or cfg.model.target_model_path
+        return [
+            XyServeServerCaptureAdapter(
+                url,
+                store,
+                run_id=cfg.run_id,
+                algorithm=algorithm.name,
+                schema=capture_schema,
+                model_name=model_name,
+                request_input_adapter=input_adapter,
+                target_model_version=cfg.model.target_model_path,
+            )
+            for url in _server_urls(cfg)
+        ]
+    return [
+        SGLangServerCaptureAdapter(
+            url,
+            store,
+            run_id=cfg.run_id,
+            algorithm=algorithm.name,
+            schema=capture_schema,
+            request_input_adapter=input_adapter,
+            target_model_version=cfg.model.target_model_path,
+            # vLLM capture servers (ascend-pytorch-inference) take one
+            # prompt + one spec_capture payload per /generate request.
+            one_request_per_task=True,
+        )
+        for url in _server_urls(cfg)
+    ]
+
+
 def _producer_capture_metadata(cfg: Config, algorithm: AlgorithmRegistration):
     from specforge.training.capture_contract import resolve_server_capture_contract
 
@@ -686,10 +734,7 @@ def _build_online(
     channel = StreamingRefChannel(channel_path)
 
     if cfg.training.role == "producer":
-        from specforge.inference.adapters.server_capture import (
-            ServerCaptureSchema,
-            SGLangServerCaptureAdapter,
-        )
+        from specforge.inference.adapters.server_capture import ServerCaptureSchema
         from specforge.launch import build_disagg_online_producer
         from specforge.training.model_loading import resolve_draft_config
 
@@ -765,21 +810,13 @@ def _build_online(
             passthrough=layout.passthrough,
             attention_mask_feature=layout.attention_mask_feature,
         )
-        adapters = [
-            SGLangServerCaptureAdapter(
-                url,
-                store,
-                run_id=cfg.run_id,
-                algorithm=algorithm.name,
-                schema=capture_schema,
-                request_input_adapter=input_adapter,
-                target_model_version=cfg.model.target_model_path,
-                # vLLM capture servers (ascend-pytorch-inference) take one
-                # prompt + one spec_capture payload per /generate request.
-                one_request_per_task=True,
-            )
-            for url in _server_urls(cfg)
-        ]
+        adapters = _build_capture_adapters(
+            cfg,
+            algorithm=algorithm,
+            store=store,
+            capture_schema=capture_schema,
+            input_adapter=input_adapter,
+        )
         if cfg.data.windowed_online is not None:
             if len(adapters) != 1:
                 raise ValueError(

@@ -55,10 +55,14 @@ class ModelConfig(StrictConfigModel):
     #: flex_attention (e.g. NPU).  Smaller values reduce peak memory at the
     #: cost of more kernel launches (default: 256).
     attention_chunk_size: Optional[int] = Field(default=None, gt=0)
-    #: Online capture always runs on an external SGLang server; the in-process
-    #: HF/custom target backends were removed with the server-only cutover, so
-    #: configs naming them fail at load instead of being silently ignored.
-    target_backend: Literal["sglang"] = "sglang"
+    #: Online capture runs on an external server. ``sglang`` uses the patched
+    #: SGLang capture API; ``vllm`` uses vLLM-xyserve's OpenAI-completions +
+    #: Mooncake-status capture protocol. The retired in-process HF/custom
+    #: backends fail at config load instead of being silently ignored.
+    target_backend: Literal["sglang", "vllm"] = "sglang"
+    #: OpenAI model name sent to an external vLLM capture server. When omitted,
+    #: the target path is used (vLLM's conventional served-model default).
+    served_model_name: Optional[str] = None
     #: Retained for offline/config migration only. The server-only online path
     #: transports complete feature records and does not shard target outputs in
     #: the trainer.
@@ -82,7 +86,7 @@ class ModelConfig(StrictConfigModel):
     #: DFlash-family and P-EAGLE mask token. ``None`` resolves it from the
     #: draft config, then the target tokenizer.
     mask_token_id: Optional[int] = None
-    #: SGLang target-engine tuning. Ignored by hf/custom backends.
+    #: SGLang target-engine tuning. Ignored by the vllm capture backend.
     sglang_attention_backend: str = "flashinfer"
     sglang_mem_fraction_static: float = Field(default=0.4, gt=0.0, le=1.0)
     sglang_context_length: Optional[int] = Field(default=None, gt=0)
@@ -106,6 +110,8 @@ class ModelConfig(StrictConfigModel):
                 "model.input_modality must be a non-empty plugin identifier "
                 "without whitespace"
             )
+        if self.served_model_name is not None and not self.served_model_name.strip():
+            raise ValueError("model.served_model_name must be non-empty when set")
         return self
 
 
@@ -816,10 +822,10 @@ class Config(StrictConfigModel):
             mode != "offline" or self.training.strategy != "dspark"
         ):
             raise ValueError("data.dspark_supervision=full_sequence requires offline DSpark training")
-        if mode == "online" and self.model.target_backend != "sglang":
+        if mode == "online" and self.model.target_backend not in ("sglang", "vllm"):
             raise ValueError(
-                "online training uses an external SGLang capture server and "
-                "requires model.target_backend=sglang"
+                "online training uses an external capture server and requires "
+                "model.target_backend=sglang or model.target_backend=vllm"
             )
         if role != "all" and deployment != "disaggregated":
             raise ValueError(
@@ -885,6 +891,12 @@ class Config(StrictConfigModel):
             if self.deployment.disaggregated is not None
             else None
         )
+        if managed_local is not None and self.model.target_backend != "sglang":
+            raise ValueError(
+                "managed_local capture servers currently require "
+                "model.target_backend=sglang; launch vLLM-xyserve externally "
+                "and keep deployment.disaggregated.managed_local unset"
+            )
         if windowed is not None and managed_local is not None:
             raise ValueError(
                 "data.windowed_online currently requires an externally managed "

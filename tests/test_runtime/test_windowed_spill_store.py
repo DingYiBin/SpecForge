@@ -50,7 +50,10 @@ class WindowedFileSpillStoreTest(unittest.TestCase):
             metadata={"run_id": RUN, "strategy": "dspark"},
         )
         self.assertTrue(ref.feature_store_uri.startswith("file://"))
-        self.assertEqual(ref.feature_keys, {"input_ids": "input_ids"})
+        self.assertEqual(
+            ref.feature_keys,
+            {"input_ids": "input_ids", "hidden_states": "hidden_states"},
+        )
         self.assertEqual(ref.estimated_bytes, 8 * 8 + 8 * 4 * 2)
         # layout: {root}/{run}/{parent}__w0008.ckpt (flat; parent id in the name)
         rel = os.path.relpath(

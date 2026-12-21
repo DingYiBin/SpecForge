@@ -56,9 +56,16 @@ class OfflineEagle3SGLangCapture:
         )
         return cls(backend)
 
-    def set_capture_layers(self, layer_ids: Optional[List[int]] = None) -> None:
+    def set_capture_layers(
+        self,
+        layer_ids: Optional[List[int]] = None,
+        *,
+        capture_method: str = "eagle3",
+    ) -> None:
         self.capture_layers = layer_ids
-        self._backend.set_eagle3_capture_layers(layer_ids)
+        self._backend.set_capture_layers(
+            layer_ids, capture_method=capture_method
+        )
 
     def capture(
         self,

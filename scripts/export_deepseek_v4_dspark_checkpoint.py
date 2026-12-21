@@ -12,10 +12,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Merge trained DeepSeek-V4 DSpark draft weights into a full HF checkpoint.
+"""Merge trained DeepSeek-V4/V4.1 DSpark weights into a full HF checkpoint.
 
 SpecForge runtime checkpoints save only ``draft_state_dict``. vLLM DSpark
-serving expects a complete DeepSeek-V4-Flash-DSpark Hugging Face directory, so
+serving expects a complete DeepSeek-V4(-V4.1)-Flash-DSpark Hugging Face directory, so
 this script overlays trained ``mtp.*`` tensors onto an existing target HF model
 directory and keeps all non-draft target weights unchanged.
 """
@@ -140,6 +140,29 @@ def _load_trained_mtp_tensors(
     if not tensors:
         raise ValueError(f"checkpoint contains no mtp.* tensor: {checkpoint_path}")
     return tensors
+
+
+def _remap_markov_head_keys(
+    tensors: dict[str, torch.Tensor],
+    base_weight_map: dict[str, str],
+) -> dict[str, torch.Tensor]:
+    """Match the base checkpoint's Markov-head spelling (V4 vs V4.1)."""
+    result: dict[str, torch.Tensor] = {}
+    for key, value in tensors.items():
+        mapped = key
+        for old, new in (
+            (".markov_head.markov_w1.", ".markov_head.embed."),
+            (".markov_head.markov_w2.", ".markov_head.head."),
+            (".markov_head.embed.", ".markov_head.markov_w1."),
+            (".markov_head.head.", ".markov_head.markov_w2."),
+        ):
+            if old in key:
+                candidate = key.replace(old, new)
+                if candidate in base_weight_map:
+                    mapped = candidate
+                break
+        result[mapped] = value
+    return result
 
 
 def _load_base_tensor(
@@ -479,6 +502,9 @@ def export_deepseek_v4_dspark_checkpoint(
         checkpoint,
         dtype=None if quantize_like_base else dtype,
     )
+    trained_tensors = _remap_markov_head_keys(
+        trained_tensors, base_index["weight_map"]
+    )
     trained_tensor_count = len(trained_tensors)
     missing = sorted(set(trained_tensors) - set(base_index["weight_map"]))
     if missing and not allow_missing_base_keys:
@@ -597,7 +623,10 @@ def main() -> int:
     parser.add_argument(
         "--base-hf-model",
         required=True,
-        help="Full DeepSeek-V4-Flash-DSpark HF directory that supplies target weights.",
+        help=(
+            "Full DeepSeek-V4/V4.1-Flash-DSpark HF directory that "
+            "supplies target weights."
+        ),
     )
     parser.add_argument(
         "--checkpoint",

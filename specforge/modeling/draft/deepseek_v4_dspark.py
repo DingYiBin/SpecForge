@@ -58,8 +58,36 @@ def _method_config(config: DeepseekV4Config) -> dict:
     return dict(value) if value else {}
 
 
+def resolve_dspark_target_attn_input(config: DeepseekV4Config) -> bool:
+    """Whether target features were captured at layer inputs (DeepSeek-V4.1).
+
+    DeepSeek-V4.1 captures the attention input of the configured target
+    layers. Older DeepSeek-V4 checkpoints capture the layer output. The
+    explicit config field wins; otherwise a single-pass/lagged mHC config
+    implies the V4.1 capture convention.
+    """
+
+    text_config = getattr(config, "text_config", config)
+    value = getattr(text_config, "dspark_target_attn_input", None)
+    if value is None:
+        value = getattr(config, "dspark_target_attn_input", None)
+    if value is None:
+        model_type = getattr(text_config, "model_type", None) or getattr(
+            config, "model_type", None
+        )
+        if model_type in ("deepseek_v41", "deepseek_v41_text"):
+            value = True
+        else:
+            value = bool(
+                getattr(text_config, "hc_pre_from_prev_sublayer", False)
+                or getattr(config, "hc_pre_from_prev_sublayer", False)
+                or getattr(config, "hc_shifted", False)
+            )
+    return bool(value)
+
+
 class DeepseekV4DSparkConfig(DeepseekV4Config):
-    """DeepSeek-V4 config extended with draft-only DSpark metadata."""
+    """DeepSeek-V4/V4.1 config extended with draft-only DSpark metadata."""
 
     model_type = "deepseek_v4_dspark"
 
@@ -70,6 +98,11 @@ class DeepseekV4DSparkConfig(DeepseekV4Config):
         draft_vocab_size: Optional[int] = None,
         moe_train_group_size: int = 32,
         attention_chunk_size: int = 256,
+        q_head_norm: bool = True,
+        hc_pre_from_prev_sublayer: bool = False,
+        dspark_n_routed_experts: Optional[int] = None,
+        dspark_num_experts_per_tok: Optional[int] = None,
+        dspark_target_attn_input: Optional[bool] = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -81,6 +114,25 @@ class DeepseekV4DSparkConfig(DeepseekV4Config):
         )
         self.moe_train_group_size = int(moe_train_group_size)
         self.attention_chunk_size = int(attention_chunk_size)
+        # DeepSeek-V4.1 draft-only architecture switches. The DeepSeek-V4
+        # defaults preserve the original checkpoint semantics exactly.
+        self.q_head_norm = bool(q_head_norm)
+        self.hc_pre_from_prev_sublayer = bool(hc_pre_from_prev_sublayer)
+        self.dspark_n_routed_experts = (
+            int(dspark_n_routed_experts)
+            if dspark_n_routed_experts is not None
+            else None
+        )
+        self.dspark_num_experts_per_tok = (
+            int(dspark_num_experts_per_tok)
+            if dspark_num_experts_per_tok is not None
+            else None
+        )
+        self.dspark_target_attn_input = (
+            None
+            if dspark_target_attn_input is None
+            else bool(dspark_target_attn_input)
+        )
 
 
 class DeepseekV4DSparkRMSNorm(DeepseekV4RMSNorm):
@@ -225,11 +277,14 @@ def _ungroup_expert_key(model_key: str) -> str:
 def remap_checkpoint_keys_for_hf_export(
     state_dict: dict[str, object],
     group_size: int = 32,
+    *,
+    markov_head_embed_names: bool = False,
 ) -> dict[str, object]:
-    """Convert grouped expert keys back to flat ``experts.<i>`` form.
+    """Convert training keys back to the Hugging Face checkpoint layout.
 
-    Called during HF export so the saved weights match the original
-    DeepSeek-V4 checkpoint layout.
+    Expert groups become flat ``experts.<i>`` keys. DeepSeek-V4.1 also spells
+    the Markov head embedding/projection ``markov_head.embed``/``head`` rather
+    than the DeepSeek-V4 ``markov_w1``/``markov_w2`` names.
     """
     result: dict[str, object] = {}
     for key, value in state_dict.items():
@@ -242,16 +297,40 @@ def remap_checkpoint_keys_for_hf_export(
             new_key = ".".join(
                 parts[:gidx] + ["experts", str(expert_id)] + parts[gidx + 4 :]
             )
-            result[new_key] = value
         else:
-            result[key] = value
+            new_key = key
+        if markov_head_embed_names:
+            new_key = new_key.replace(
+                ".markov_head.markov_w1.", ".markov_head.embed."
+            ).replace(".markov_head.markov_w2.", ".markov_head.head.")
+        result[new_key] = value
     return result
+
+
+def _markov_head_key_candidates(model_key: str):
+    """Yield checkpoint spellings for the Markov head embedding/projection.
+
+    DeepSeek-V4 checkpoints use ``markov_w1``/``markov_w2``; DeepSeek-V4.1
+    uses ``embed``/``head`` under the same ``markov_head`` namespace. Both
+    spellings identify the same two tensors.
+    """
+
+    yield model_key
+    replacements = (
+        (".markov_head.markov_w1.", ".markov_head.embed."),
+        (".markov_head.markov_w2.", ".markov_head.head."),
+        (".markov_head.embed.", ".markov_head.markov_w1."),
+        (".markov_head.head.", ".markov_head.markov_w2."),
+    )
+    for old, new in replacements:
+        if old in model_key:
+            yield model_key.replace(old, new)
 
 
 def build_ckpt_to_model_key_map(
     model_keys: set[str], ckpt_keys: set[str], group_size: int
 ) -> dict[str, str]:
-    """Build ``{model_key: ckpt_key}`` mapping handling expert grouping."""
+    """Build ``{model_key: ckpt_key}`` mapping for expert grouping and V4.1 names."""
     # Pre-build reverse index: grouped checkpoint key → original checkpoint key
     ckpt_by_grouped: dict[str, str] = {}
     for ck in ckpt_keys:
@@ -261,13 +340,15 @@ def build_ckpt_to_model_key_map(
 
     mapping = {}
     for mkey in model_keys:
-        if mkey in ckpt_keys:
-            mapping[mkey] = mkey
-            continue
-        # O(1) lookup via pre-built index
-        ck = ckpt_by_grouped.get(mkey)
-        if ck is not None:
-            mapping[mkey] = ck
+        for candidate in _markov_head_key_candidates(mkey):
+            if candidate in ckpt_keys:
+                mapping[mkey] = candidate
+                break
+            # O(1) lookup via pre-built index
+            ck = ckpt_by_grouped.get(candidate)
+            if ck is not None:
+                mapping[mkey] = ck
+                break
     return mapping
 
 
@@ -394,7 +475,11 @@ class DeepseekV4DSparkAttention(nn.Module):
             self.num_heads * self.head_dim,
             bias=False,
         )
-        self.q_head_norm = DeepseekV4UnweightedRMSNorm(eps=config.rms_norm_eps)
+        self.q_head_norm = (
+            DeepseekV4UnweightedRMSNorm(eps=config.rms_norm_eps)
+            if getattr(config, "q_head_norm", True)
+            else None
+        )
         self.wkv = nn.Linear(config.hidden_size, self.head_dim, bias=False)
         self.kv_norm = DeepseekV4DSparkRMSNorm(
             self.head_dim, eps=config.rms_norm_eps
@@ -586,7 +671,9 @@ class DeepseekV4DSparkAttention(nn.Module):
 
         q = self.q_norm(self.wq_a(hidden_states))
         q = self.wq_b(q).view(batch_size, query_length, self.num_heads, self.head_dim)
-        q = self.q_head_norm(q).transpose(1, 2)
+        if self.q_head_norm is not None:
+            q = self.q_head_norm(q)
+        q = q.transpose(1, 2)
         kv = self.kv_norm(self.wkv(kv_hidden)).unsqueeze(1)
 
         kv_positions = position_ids
@@ -627,17 +714,24 @@ class DeepseekV4DSparkExpert(nn.Module):
 
 
 class DeepseekV4DSparkRouter(nn.Module):
-    def __init__(self, config: DeepseekV4Config):
+    def __init__(
+        self,
+        config: DeepseekV4Config,
+        *,
+        n_routed_experts: Optional[int] = None,
+        num_experts_per_tok: Optional[int] = None,
+    ):
         super().__init__()
+        n_routed = int(n_routed_experts or config.n_routed_experts)
         self.weight = nn.Parameter(
-            torch.empty(config.n_routed_experts, config.hidden_size)
+            torch.empty(n_routed, config.hidden_size)
         )
         self.register_buffer(
             "bias",
-            torch.zeros(config.n_routed_experts, dtype=torch.float32),
+            torch.zeros(n_routed, dtype=torch.float32),
             persistent=True,
         )
-        self.top_k = int(config.num_experts_per_tok)
+        self.top_k = int(num_experts_per_tok or config.num_experts_per_tok)
         self.score_fn = ACT2FN[config.scoring_func]
         self.routed_scaling_factor = float(config.routed_scaling_factor)
         self.norm_topk_prob = bool(config.norm_topk_prob)
@@ -701,7 +795,7 @@ class DeepseekV4DSparkMoE(nn.Module):
     """MoE with experts partitioned into FSDP-friendly groups.
 
     ``config.moe_train_group_size`` (default 32) controls the number of
-    experts per group. 256 / 32 = 8 FSDP units.  Smaller values reduce
+    experts per group. Smaller values reduce
     per-unit temporary memory at the cost of more all-gather communication.
 
     Checkpoint keys under ``experts.`` are remapped to
@@ -709,10 +803,20 @@ class DeepseekV4DSparkMoE(nn.Module):
     :func:`_expert_group_key` and :func:`load_deepseek_v4_dspark_hf_weights`.
     """
 
-    def __init__(self, config: DeepseekV4Config):
+    def __init__(
+        self,
+        config: DeepseekV4Config,
+        *,
+        n_routed_experts: Optional[int] = None,
+        num_experts_per_tok: Optional[int] = None,
+    ):
         super().__init__()
-        self.gate = DeepseekV4DSparkRouter(config)
-        n_routed = int(config.n_routed_experts)
+        n_routed = int(n_routed_experts or config.n_routed_experts)
+        self.gate = DeepseekV4DSparkRouter(
+            config,
+            n_routed_experts=n_routed,
+            num_experts_per_tok=num_experts_per_tok,
+        )
         group_size = int(getattr(config, "moe_train_group_size", 32))
         assert n_routed % group_size == 0, (
             f"n_routed_experts ({n_routed}) must be divisible by "
@@ -740,7 +844,7 @@ class DeepseekV4DSparkMoE(nn.Module):
         return (routed + self.shared_experts(flat)).view(shape)
 
 
-def _hyper_connection(
+def _hyper_connection_coefficients(
     hidden_streams: torch.Tensor,
     fn: torch.Tensor,
     base: torch.Tensor,
@@ -768,8 +872,48 @@ def _hyper_connection(
     for _ in range(sinkhorn_iters - 1):
         comb = comb / (comb.sum(dim=-1, keepdim=True) + eps)
         comb = comb / (comb.sum(dim=-2, keepdim=True) + eps)
-    collapsed = (pre.unsqueeze(-1) * hidden_streams).sum(dim=2)
-    return post, comb, collapsed.to(hidden_streams.dtype)
+    return pre, post, comb
+
+
+def _collapse_hyper_connection(
+    hidden_streams: torch.Tensor, pre_mix: torch.Tensor
+) -> torch.Tensor:
+    return (pre_mix.unsqueeze(-1) * hidden_streams).sum(dim=2).to(
+        hidden_streams.dtype
+    )
+
+
+def _identity_pre_mix(hidden_streams: torch.Tensor) -> torch.Tensor:
+    pre_mix = torch.zeros(
+        *hidden_streams.shape[:-2],
+        hidden_streams.shape[-2],
+        dtype=torch.float32,
+        device=hidden_streams.device,
+    )
+    pre_mix[..., 0] = 1.0
+    return pre_mix
+
+
+def _hyper_connection(
+    hidden_streams: torch.Tensor,
+    fn: torch.Tensor,
+    base: torch.Tensor,
+    scale: torch.Tensor,
+    *,
+    eps: float,
+    norm_eps: float,
+    sinkhorn_iters: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    pre, post, comb = _hyper_connection_coefficients(
+        hidden_streams,
+        fn,
+        base,
+        scale,
+        eps=eps,
+        norm_eps=norm_eps,
+        sinkhorn_iters=sinkhorn_iters,
+    )
+    return post, comb, _collapse_hyper_connection(hidden_streams, pre)
 
 
 def _apply_hyper_connection(
@@ -802,6 +946,9 @@ class DeepseekV4DSparkStage(nn.Module):
         hc_mult = int(config.hc_mult)
         hc_width = hc_mult * hidden_size
         hc_mapping_width = (2 + hc_mult) * hc_mult
+        self.hc_pre_from_prev_sublayer = bool(
+            getattr(config, "hc_pre_from_prev_sublayer", False)
+        )
 
         if stage_idx == 0:
             self.main_proj = nn.Linear(
@@ -818,7 +965,13 @@ class DeepseekV4DSparkStage(nn.Module):
             hidden_size, eps=config.rms_norm_eps
         )
         self.attn = DeepseekV4DSparkAttention(config, rotary_emb)
-        self.ffn = DeepseekV4DSparkMoE(config)
+        self.ffn = DeepseekV4DSparkMoE(
+            config,
+            n_routed_experts=getattr(config, "dspark_n_routed_experts", None),
+            num_experts_per_tok=getattr(
+                config, "dspark_num_experts_per_tok", None
+            ),
+        )
         self.hc_attn_fn = nn.Parameter(
             torch.empty(hc_mapping_width, hc_width, dtype=torch.float32)
         )
@@ -838,13 +991,16 @@ class DeepseekV4DSparkStage(nn.Module):
             self.norm = DeepseekV4DSparkRMSNorm(
                 hidden_size, eps=config.rms_norm_eps
             )
-            self.hc_head_fn = nn.Parameter(
-                torch.empty(hc_mult, hc_width, dtype=torch.float32)
-            )
-            self.hc_head_base = nn.Parameter(
-                torch.empty(hc_mult, dtype=torch.float32)
-            )
-            self.hc_head_scale = nn.Parameter(torch.empty(1, dtype=torch.float32))
+            if not self.hc_pre_from_prev_sublayer:
+                self.hc_head_fn = nn.Parameter(
+                    torch.empty(hc_mult, hc_width, dtype=torch.float32)
+                )
+                self.hc_head_base = nn.Parameter(
+                    torch.empty(hc_mult, dtype=torch.float32)
+                )
+                self.hc_head_scale = nn.Parameter(
+                    torch.empty(1, dtype=torch.float32)
+                )
             self.markov_head = VanillaMarkovHead(
                 vocab_size=config.vocab_size,
                 markov_rank=markov_rank,
@@ -864,7 +1020,58 @@ class DeepseekV4DSparkStage(nn.Module):
         target_hidden: torch.Tensor,
         position_ids: torch.Tensor,
         attention_mask,
-    ) -> torch.Tensor:
+        pre_mix: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        if self.hc_pre_from_prev_sublayer:
+            if pre_mix is None:
+                raise ValueError(
+                    "lagged mHC requires the incoming pre_mix from the previous "
+                    "sublayer (or the initial stream-zero mix)"
+                )
+            # DeepSeek-V4.1 single-pass mHC: each sublayer applies the pre-mix
+            # computed by its predecessor and passes its own pre-mix onward.
+            attn_pre, attn_post, attn_comb = _hyper_connection_coefficients(
+                hidden_streams,
+                self.hc_attn_fn,
+                self.hc_attn_base,
+                self.hc_attn_scale,
+                eps=self.hc_eps,
+                norm_eps=self.rms_norm_eps,
+                sinkhorn_iters=self.hc_sinkhorn_iters,
+            )
+            attn_input = _collapse_hyper_connection(hidden_streams, pre_mix)
+            attn_output = self.attn(
+                self.attn_norm(attn_input),
+                target_hidden,
+                position_ids,
+                attention_mask,
+            )
+            hidden_streams = _apply_hyper_connection(
+                attn_output,
+                hidden_streams,
+                attn_post,
+                attn_comb,
+            )
+
+            ffn_pre, ffn_post, ffn_comb = _hyper_connection_coefficients(
+                hidden_streams,
+                self.hc_ffn_fn,
+                self.hc_ffn_base,
+                self.hc_ffn_scale,
+                eps=self.hc_eps,
+                norm_eps=self.rms_norm_eps,
+                sinkhorn_iters=self.hc_sinkhorn_iters,
+            )
+            ffn_input = _collapse_hyper_connection(hidden_streams, attn_pre)
+            ffn_output = self.ffn(self.ffn_norm(ffn_input))
+            hidden_streams = _apply_hyper_connection(
+                ffn_output,
+                hidden_streams,
+                ffn_post,
+                ffn_comb,
+            )
+            return hidden_streams, ffn_pre
+
         post, comb, collapsed = _hyper_connection(
             hidden_streams,
             self.hc_attn_fn,
@@ -923,7 +1130,7 @@ class DeepseekV4DSparkStage(nn.Module):
 
 @register_draft
 class DeepseekV4DSparkDraftModel(DeepseekV4PreTrainedModel):
-    """DeepSeek-V4 DSpark module matching the checkpoint's ``mtp.*`` tree."""
+    """DeepSeek-V4/V4.1 DSpark module matching ``mtp.*`` checkpoint keys."""
 
     config_class = DeepseekV4DSparkConfig
     _no_split_modules = ["DeepseekV4DSparkMoE", "DeepseekV4DSparkExpertGroup"]
@@ -996,6 +1203,10 @@ class DeepseekV4DSparkDraftModel(DeepseekV4PreTrainedModel):
             raise ValueError("DeepSeek-V4 DSpark mask token id is missing")
         self.projector_type = "dspark"
         self.context_window = int(config.sliding_window)
+        self.hc_pre_from_prev_sublayer = bool(
+            getattr(config, "hc_pre_from_prev_sublayer", False)
+        )
+        self.target_attn_input = resolve_dspark_target_attn_input(config)
 
         num_stages = int(
             method_config.get(
@@ -1062,14 +1273,32 @@ class DeepseekV4DSparkDraftModel(DeepseekV4PreTrainedModel):
         hidden_streams = noise_embedding.unsqueeze(-2).expand(
             -1, -1, self.config.hc_mult, -1
         )
+        pre_mix = (
+            _identity_pre_mix(hidden_streams)
+            if self.hc_pre_from_prev_sublayer
+            else None
+        )
         for stage in self.mtp:
-            hidden_streams = stage(
-                hidden_streams,
-                target_hidden,
-                position_ids,
-                attention_mask,
-            )
-        hidden_states = self.final_stage.collapse_head(hidden_streams)
+            if self.hc_pre_from_prev_sublayer:
+                hidden_streams, pre_mix = stage(
+                    hidden_streams,
+                    target_hidden,
+                    position_ids,
+                    attention_mask,
+                    pre_mix=pre_mix,
+                )
+            else:
+                hidden_streams = stage(
+                    hidden_streams,
+                    target_hidden,
+                    position_ids,
+                    attention_mask,
+                )
+        if self.hc_pre_from_prev_sublayer:
+            assert pre_mix is not None
+            hidden_states = _collapse_hyper_connection(hidden_streams, pre_mix)
+        else:
+            hidden_states = self.final_stage.collapse_head(hidden_streams)
         return self.final_stage.norm(hidden_states)
 
     def apply_logits_head(

@@ -387,8 +387,16 @@ class ConfigSchemaTest(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, "trainer role"):
             Config.model_validate(producer_payload)
 
+    def test_vllm_backend_rejects_managed_local_capture_servers(self):
+        payload = _managed_local_payload(ep_size=2)
+        payload["model"]["target_backend"] = "vllm"
+        with self.assertRaisesRegex(
+            ValidationError, "managed_local capture servers"
+        ):
+            Config.model_validate(payload)
+
     def test_unknown_backend_rejected(self):
-        bad = {**MINIMAL, "model": {**MINIMAL["model"], "target_backend": "vllm"}}
+        bad = {**MINIMAL, "model": {**MINIMAL["model"], "target_backend": "xyserve"}}
         with self.assertRaises(ValidationError):
             Config.model_validate(bad)
 

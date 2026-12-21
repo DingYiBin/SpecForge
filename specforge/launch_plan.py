@@ -664,9 +664,10 @@ def build_launch_plan(
                 "online launch planning requires disaggregated producer/consumer "
                 "mode; colocated online training is no longer supported"
             )
-        if cfg.model.target_backend != "sglang":
+        if cfg.model.target_backend not in ("sglang", "vllm"):
             raise ValueError(
-                "online launch planning requires an external SGLang capture server"
+                "online launch planning requires an external capture server "
+                "(model.target_backend=sglang or vllm)"
             )
     base_env = os.environ if env is None else env
     distributed = _distributed_state(base_env)

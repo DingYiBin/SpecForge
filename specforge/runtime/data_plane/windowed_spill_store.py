@@ -341,6 +341,23 @@ class WindowedFileSpillStore:
     def discard_external_attempts(self, *, reason: str = "unadopted-external-capture") -> int:
         return self._mooncake.discard_external_attempts(reason=reason)
 
+    def read_raw_bytes(self, key: str, *, size: int):
+        return self._mooncake.read_raw_bytes(key, size=size)
+
+    def remove_raw_key(self, key: str) -> bool:
+        return self._mooncake.remove_raw_key(key)
+
+    def write_external_features(
+        self,
+        sample_id: str,
+        *,
+        generation: int,
+        tensors: Dict[str, "torch.Tensor"],
+    ) -> None:
+        self._mooncake.write_external_features(
+            sample_id, generation=generation, tensors=tensors
+        )
+
     def gc(self, *, now: Optional[float] = None) -> Dict[str, int]:
         return self._mooncake.gc(now=now)
 

@@ -13,6 +13,8 @@ EXAMPLE_CONFIG_DIR = REPO_ROOT / "examples" / "configs"
 EXPECTED_NPROC_PER_NODE = {
     "deepseek-v4-flash-dspark-offline-npu.yaml": 8,
     "deepseek-v4-flash-dspark-offline-smoke.yaml": 8,
+    "deepseek-v4.1-flash-dspark-offline-smoke.yaml": 8,
+    "deepseek-v4.1-flash-dspark-windowed-online.yaml": 8,
     "glm-5.2-dspark-offline-npu.yaml": 8,
     "glm-5.2-dspark-offline-smoke.yaml": 8,
     "glm-5.2-dspark-windowed-online-npu.yaml": 8,
@@ -286,7 +288,7 @@ def _recipes() -> dict[str, Path]:
 class ExampleLaunchTopologyTest(unittest.TestCase):
     def test_every_recipe_has_the_explicit_golden_topology(self):
         recipes = _recipes()
-        self.assertEqual(len(EXPECTED_NPROC_PER_NODE), 63)
+        self.assertEqual(len(EXPECTED_NPROC_PER_NODE), 65)
         self.assertEqual(set(recipes), set(EXPECTED_NPROC_PER_NODE))
 
         for filename, nproc_per_node in EXPECTED_NPROC_PER_NODE.items():
@@ -332,7 +334,9 @@ class ExampleLaunchTopologyTest(unittest.TestCase):
                     self.assertEqual(services["backend"], "mooncake")
                     self.assertTrue(services.get("server_urls"))
                     self.assertTrue(services.get("consumer_state_dir"))
-                    self.assertEqual(payload["model"]["target_backend"], "sglang")
+                    self.assertIn(
+                        payload["model"]["target_backend"], ("sglang", "vllm")
+                    )
                     self.assertGreater(payload["training"]["num_epochs"], 0)
                 self.assertEqual(set(deployment), expected_keys)
 

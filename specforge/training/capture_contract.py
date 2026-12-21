@@ -24,13 +24,12 @@ def resolve_server_capture_contract(
     algorithm: AlgorithmRegistration,
 ) -> ServerCaptureContract:
     """Resolve engine flags and feature dimensions from canonical model config."""
-    from transformers import AutoConfig
-
+    from specforge.modeling.target.offline_config import load_offline_target_config
     from specforge.training.model_loading import draft_config_dict
 
     streaming = algorithm.providers.server_streaming_for(cfg.model.input_modality)
 
-    target_cfg = AutoConfig.from_pretrained(
+    target_cfg = load_offline_target_config(
         cfg.model.target_model_path,
         cache_dir=cfg.model.cache_dir,
         trust_remote_code=cfg.model.trust_remote_code,

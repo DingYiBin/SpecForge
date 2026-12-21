@@ -120,7 +120,13 @@ def export_to_hf(
         )
 
         group_size = int(getattr(model.config, "moe_train_group_size", 32))
-        full_state = remap_checkpoint_keys_for_hf_export(full_state, group_size)
+        full_state = remap_checkpoint_keys_for_hf_export(
+            full_state,
+            group_size,
+            markov_head_embed_names=bool(
+                getattr(model.config, "hc_pre_from_prev_sublayer", False)
+            ),
+        )
         # Drop the training-only field so the saved config matches upstream HF.
         if hasattr(model.config, "moe_train_group_size"):
             del model.config.moe_train_group_size

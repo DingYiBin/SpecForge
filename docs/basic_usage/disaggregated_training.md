@@ -313,13 +313,18 @@ checked-in YAML. `MOONCAKE_PROTOCOL` and `MOONCAKE_RDMA_DEVICES` may also be
 node-local deployment values.
 
 The online producer sends prompts to the URLs in
-`deployment.disaggregated.server_urls`. Start a patched SGLang server separately
-with the model, capture method, and auxiliary layer ids matching the draft
-config. DFlash, Domino, and DSpark use the DFlash capture contract; EAGLE3 and
-P-EAGLE use the EAGLE3 capture contract. Capture rejects chunked prefill and
-radix-cache paths that can truncate the captured sequence. Online capture is
-text-only: VLM training, including Qwen2.5-VL, is not supported. Online
-evaluation is also not supported.
+`deployment.disaggregated.server_urls`. Start a patched SGLang server
+(`model.target_backend: sglang`) or a vLLM-xyserve server
+(`model.target_backend: vllm`) separately, with the model, capture method, and
+auxiliary layer ids matching the draft config. On SGLang, DFlash, Domino, and
+DSpark use the DFlash capture contract; EAGLE3 and P-EAGLE use the EAGLE3
+capture contract. On vLLM-xyserve, the producer sends one OpenAI completions
+request per prompt with `vllm_xargs.spec_capture`, polls the Mooncake status
+object, and writes `input_ids`/`loss_mask`/attention-mask features under the
+same sample generation. Capture rejects chunked prefill and prefix-cache paths
+that can truncate the captured sequence. Online capture is text-only: VLM
+training, including Qwen2.5-VL, is not supported. Online evaluation is also not
+supported.
 
 The repository's strict e2e gate remains a full local test-stack orchestrator:
 

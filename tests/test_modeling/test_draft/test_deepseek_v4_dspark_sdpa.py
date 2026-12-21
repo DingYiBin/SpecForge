@@ -25,6 +25,7 @@ class _FakeAttention:
         self.scaling = head_dim**-0.5
         self.attn_sink = attn_sink
         self.block_size = block_size
+        self.attention_chunk_size = 256
 
 
 def _build_dflash_mask(B, N, bs, S, device):
@@ -68,7 +69,9 @@ class DeepseekV4DSparkDenseAttentionTest(unittest.TestCase):
         except Exception:  # pragma: no cover - env without transformers/DSv4
             self.skipTest("deepseek_v4 transformers module unavailable")
 
-    def _run(self, fake, query, kv, mask):
+    def _run(self, fake, query, kv, mask, chunk=None):
+        if chunk is not None:
+            fake.attention_chunk_size = chunk
         return self._cls._dense_attention(fake, query, kv, mask)
 
     def test_matches_naive_dense_softmax(self):
