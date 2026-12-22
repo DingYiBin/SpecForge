@@ -44,7 +44,12 @@ SPECFORGE_BIN="${SPECFORGE_BIN:-specforge}"
 RUN_STAMP="${RUN_STAMP:-$(date +%Y%m%d-%H%M%S)}"
 RUN_ID="${RUN_ID:-dsv4.1-windowed-smoke-${RUN_STAMP}}"
 OUTPUT_DIR="${OUTPUT_DIR:-/share/d00646319/dsv41-windowed/run-smoke-${RUN_STAMP}}"
-# 16 DP * 2 steps = 32 children = one 32-child parent group.
+# SMOKE_STEPS is optimizer steps, not sample count. With 16 DP, batch=1 and
+# accumulation=1, each step consumes 16 child windows; with 32 children per
+# parent, steps must be even and 2 steps = one parent group. The current
+# train.bin has 53,463 parents per epoch (ceil(1,539,712,887 / 28,800)), so a
+# full one-epoch run is 106,926 steps at 16 DP. Raise training.num_epochs as
+# well if you want to consume more than one epoch.
 SMOKE_STEPS="${SMOKE_STEPS:-2}"
 
 # The capture features are teacher-forced target prefill states, not target-

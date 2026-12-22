@@ -165,6 +165,10 @@ launcher defaults to pure target-distribution L1 (CE 0.0, L1 1.0, confidence
 1.0, OPD 0.0) because the capture features are teacher-forced target prefill
 states rather than target-model rollouts. Override the `DSPARK_*` variables at
 the top of the script to compare with the recipe's 0.1/0.9 CE/L1 default.
+`SMOKE_STEPS` is optimizer steps, not sample count: with 16 DP and 32 children
+per parent, two steps consume one parent group and steps must be even. The
+current `train.bin` contains 53,463 parents per epoch, so one full epoch is
+106,926 steps at 16 DP; raise `training.num_epochs` too for multiple epochs.
 Override the other variables listed at the top of the script for other hosts;
 for a production launch, remove the `training.max_steps`/`total_steps`/
 `save_interval` overrides and use a stable `RUN_ID`/`OUTPUT_DIR`.
