@@ -15,7 +15,20 @@
 #   DSPARK_CONFIDENCE_HEAD_ALPHA, DSPARK_OPD_LOSS_ALPHA
 set -euo pipefail
 
-REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# Work from either tools/scripts/ or a copy placed at the repository root.
+REPO_ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || true)"
+if [[ -z "$REPO_ROOT" ]]; then
+    candidate="$SCRIPT_DIR"
+    while [[ "$candidate" != "/" && ! -d "$candidate/examples/configs" ]]; do
+        candidate="$(dirname -- "$candidate")"
+    done
+    if [[ -d "$candidate/examples/configs" ]]; then
+        REPO_ROOT="$candidate"
+    else
+        REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
+    fi
+fi
 cd "$REPO_ROOT"
 
 export ASCEND_RT_VISIBLE_DEVICES="${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15}"
