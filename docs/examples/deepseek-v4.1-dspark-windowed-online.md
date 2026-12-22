@@ -131,20 +131,25 @@ OS packages on the master host if needed (`yum install libibverbs libnl3`).
 
 ## Run
 
-Start vLLM-xyserve and Mooncake first, then:
+Start vLLM-xyserve and Mooncake first. The checked-in recipe targets an
+8-card/16-die A3 node (16 DP, `nproc_per_node: 16`):
 
 ```bash
-CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
+ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15 \
 uv run --active --no-sync specforge train \
   --config examples/configs/deepseek-v4.1-flash-dspark-windowed-online.yaml \
   model.target_model_path=/path/to/DeepSeek-V4.1-Flash-1017 \
   model.draft_checkpoint_path=/path/to/DeepSeek-V4.1-Flash-1017 \
   model.served_model_name=dsv4.1-flash \
-  data.parent_bin_path=/mnt/d/datasets/dsv41-windowed/train.bin \
+  data.parent_bin_path=/path/to/dsv41-windowed/train.bin \
   deployment.disaggregated.server_urls='["http://<capture-server>:8000"]' \
   deployment.disaggregated.mooncake_master_server_addr=<master>:35551 \
   deployment.disaggregated.mooncake_metadata_server=http://<master>:35880/metadata
 ```
+
+On an 8-GPU node, override `deployment.trainer.nproc_per_node=8` and use the
+matching `CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7`; DP is always
+`nnodes * nproc_per_node`.
 
 `deployment.disaggregated.spill_root` must be shared by the producer and every
 trainer rank. With one node, a node-local `/tmp` tmpfs is the intended path.

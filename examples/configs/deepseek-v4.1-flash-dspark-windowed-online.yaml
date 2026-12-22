@@ -52,7 +52,8 @@ training:
   dspark_l1_loss_alpha: 0.9
   dspark_confidence_head_alpha: 1.0
   activation_checkpointing: "attention"
-  # DP=8: 960 optimizer steps consume 7680 children = 160 parent groups.
+  # DP=16 (8-card/16-die A3): 960 optimizer steps consume 15360 children
+  # = 480 parent groups (32 children each).
   max_steps: 9600
   total_steps: 9600
   save_interval: 960
@@ -79,7 +80,7 @@ deployment:
   mode: "disaggregated"
   trainer:
     nnodes: 1
-    nproc_per_node: 8
+    nproc_per_node: 16
   disaggregated:
     control_dir: outputs/deepseek-v4.1-dspark-windowed-online/control
     consumer_state_dir: outputs/deepseek-v4.1-dspark-windowed-online/consumer-state

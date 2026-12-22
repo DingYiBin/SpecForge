@@ -14,7 +14,7 @@ EXPECTED_NPROC_PER_NODE = {
     "deepseek-v4-flash-dspark-offline-npu.yaml": 8,
     "deepseek-v4-flash-dspark-offline-smoke.yaml": 8,
     "deepseek-v4.1-flash-dspark-offline-smoke.yaml": 8,
-    "deepseek-v4.1-flash-dspark-windowed-online.yaml": 8,
+    "deepseek-v4.1-flash-dspark-windowed-online.yaml": 16,
     "glm-5.2-dspark-offline-npu.yaml": 8,
     "glm-5.2-dspark-offline-smoke.yaml": 8,
     "glm-5.2-dspark-windowed-online-npu.yaml": 8,
