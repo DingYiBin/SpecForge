@@ -1,6 +1,7 @@
-"""Metadata-only DeepSeek-V4.1 target configuration for offline DSpark."""
+"""Metadata-only DeepSeek-V4.1 target configuration for DSpark."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -82,3 +83,64 @@ def test_rejects_incomplete_text_config(tmp_path, key):
 
     with pytest.raises(ValueError, match=key):
         load_offline_target_config(tmp_path)
+
+
+def test_online_dspark_bundle_uses_metadata_target_config(tmp_path, monkeypatch):
+    """Windowed/online DSpark must not require Transformers to know deepseek_v41."""
+    from specforge.algorithms.model_providers import AlgorithmModelParts
+    from specforge.training import assembly
+
+    (tmp_path / "config.json").write_text(
+        json.dumps(_v41_config()), encoding="utf-8"
+    )
+    draft_config = SimpleNamespace(
+        vocab_size=129280,
+        draft_vocab_size=129280,
+        hidden_size=5120,
+    )
+    draft_model = SimpleNamespace()
+    provider = SimpleNamespace(
+        needs_input_tools=lambda cfg, model: False,
+        build_training_model=lambda *args: AlgorithmModelParts(
+            model=object(),
+            capture_layers=[37, 38, 39],
+        ),
+        resolve_capture_layers=lambda *args: [37, 38, 39],
+    )
+    step_provider = SimpleNamespace(
+        bind_runtime=lambda *args, **kwargs: {}
+    )
+    algorithm = SimpleNamespace(
+        name="dspark",
+        providers=SimpleNamespace(model=provider, step=step_provider),
+    )
+    cfg = SimpleNamespace(
+        mode="online",
+        model=SimpleNamespace(
+            target_model_path=str(tmp_path),
+            cache_dir=None,
+            trust_remote_code=True,
+            draft_model_config="draft.json",
+            vocab_mapping_path="",
+            embedding_key="embed.weight",
+            lm_head_key="head.weight",
+            load_target_embedding=True,
+            input_modality="text",
+            torch_dtype="bfloat16",
+        ),
+        data=SimpleNamespace(
+            hidden_states_path="",
+            eval_hidden_states_path="",
+        ),
+    )
+    monkeypatch.setattr(
+        assembly,
+        "_load_draft",
+        lambda cfg, algorithm: (draft_config, draft_model),
+    )
+
+    bundle = assembly.build_model_bundle(cfg, algorithm=algorithm)
+
+    assert bundle.target_hidden_size == 5120
+    assert bundle.target_vocab_size == 129280
+    assert bundle.capture_layers == [37, 38, 39]

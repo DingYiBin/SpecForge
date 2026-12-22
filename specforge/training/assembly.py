@@ -170,7 +170,12 @@ def build_model_bundle(cfg: Config, *, algorithm: AlgorithmRegistration) -> Mode
     needs_input_tools = provider.needs_input_tools(cfg, draft_model)
     input_tools = _load_input_tools(cfg, algorithm) if needs_input_tools else None
     target_config_loader = AutoConfig.from_pretrained
-    if cfg.mode == "offline" and algorithm.name == "dspark":
+    if algorithm.name == "dspark":
+        # DSpark online/offline trainers never instantiate the target
+        # backbone; they only need target metadata (dimensions, token ids and
+        # the embedding/LM-head tensors). DeepSeek-V4.1 ships a config shape
+        # newer than the pinned Transformers registry, so use the
+        # metadata-only loader for both modes.
         from specforge.modeling.target.offline_config import load_offline_target_config
         target_config_loader = load_offline_target_config
     target_config = target_config_loader(
