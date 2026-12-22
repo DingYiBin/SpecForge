@@ -297,7 +297,7 @@ class XyServeCaptureTest(unittest.TestCase):
         )
         self.assertIsInstance(adapters[0], SGLangServerCaptureAdapter)
 
-    def test_retry_uses_a_fresh_capture_generation(self):
+    def test_retry_reuses_fixed_capture_generation_with_replace(self):
         backend = _FakeMooncakeStore()
         store = MooncakeFeatureStore(store=backend, store_id="run0")
         stub = _XyServeStub(backend)
@@ -308,9 +308,9 @@ class XyServeCaptureTest(unittest.TestCase):
 
         self.assertIsInstance(refs[0], SampleRef)
         spec = json.loads(stub.requests[0]["vllm_xargs"]["spec_capture"])
-        self.assertEqual(spec["gen"], 2)
+        self.assertEqual(spec["gen"], 1)
         self.assertTrue(spec["replace"])
-        self.assertEqual(refs[0].metadata["generation"], 2)
+        self.assertEqual(refs[0].metadata["generation"], 1)
 
     def test_windowed_parent_fanout_with_xyserve_parent(self):
         backend = _FakeMooncakeStore()

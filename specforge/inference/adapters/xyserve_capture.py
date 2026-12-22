@@ -329,9 +329,9 @@ class XyServeServerCaptureAdapter:
         self, task: PromptTask, *, capture: CaptureConfig
     ) -> Union[SampleRef, ServerCaptureFailure]:
         sample_id = self._sample_id(task)
-        # Each retry uses a fresh generation so a stale status object left by
-        # an earlier attempt cannot be mistaken for the new capture result.
-        generation = int(task.attempt) + 1
+        # vLLM-xyserve keys a retry by the same sample generation and relies
+        # on replace=true to overwrite its previous objects.
+        generation = 1
         server_features = self._server_features()
         local_tensors = self._local_tensors(task)
         local_specs = {

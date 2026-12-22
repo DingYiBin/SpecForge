@@ -87,7 +87,11 @@ deployment:
     backend: "mooncake"
     # Children are written here as flat .ckpt files and mmapped by trainer ranks.
     spill_root: /tmp/specforge-spill
-    producer_segment_size: 4294967296
+    # Hard-pinned parent captures are ~2.36 GiB with fp32 aux (~1.18 GiB with
+    # V41_AUX_CAPTURE_BF16=1). Parent removal waits on Mooncake's read lease, so
+    # several parents can be resident at once; allow enough headroom and keep
+    # the capture server's MOONCAKE_GLOBAL_SEGMENT_SIZE large as well.
+    producer_segment_size: 17179869184
     client_buffer_size: 1073741824
     # vLLM-xyserve OpenAI API endpoint (deploy proxy or direct server).
     server_urls:
