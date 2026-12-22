@@ -89,7 +89,7 @@ def _warm_start(
             return
     from specforge.training.model_loading import warm_start_draft_model
 
-    warm_start_draft_model(
+    report = warm_start_draft_model(
         draft_model,
         cfg.model.draft_checkpoint_path,
         draft_config=draft_config,
@@ -98,6 +98,18 @@ def _warm_start(
         cache_dir=cfg.model.cache_dir,
         trust_remote_code=cfg.model.trust_remote_code,
     )
+    # The loader logs at INFO level, but SpecForge does not configure the root
+    # logger, so the "Warm-started N ... tensors" line is otherwise invisible
+    # (root level defaults to WARNING). Opt in with SPECFORGE_VERIFY_WARMSTART=1
+    # to prove which checkpoint/path was actually loaded for each rank.
+    if _flag("SPECFORGE_VERIFY_WARMSTART"):
+        print(
+            "[warmstart] "
+            f"source={report.source} format={report.checkpoint_format} "
+            f"loaded={report.loaded_keys} missing={len(report.missing_keys)} "
+            f"embedding={report.loaded_embedding}",
+            flush=True,
+        )
 
 
 def _load_vocab_mapping(cfg: Config, draft_model: Any) -> None:
