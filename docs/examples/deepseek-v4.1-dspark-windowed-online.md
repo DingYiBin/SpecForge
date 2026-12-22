@@ -169,9 +169,11 @@ the top of the script to compare with the recipe's 0.1/0.9 CE/L1 default.
 per parent, two steps consume one parent group and steps must be even. The
 current `train.bin` contains 53,463 parents per epoch, so one full epoch is
 106,926 steps at 16 DP; raise `training.num_epochs` too for multiple epochs.
-Override the other variables listed at the top of the script for other hosts;
-for a production launch, remove the `training.max_steps`/`total_steps`/
-`save_interval` overrides and use a stable `RUN_ID`/`OUTPUT_DIR`.
+`SAVE_INTERVAL` defaults to `SMOKE_STEPS` and can be set independently (for
+example `SAVE_INTERVAL=960`) so a long run keeps periodic checkpoints. Override
+the other variables listed at the top of the script for other hosts; for a
+production launch, set stable `RUN_ID`/`OUTPUT_DIR` and separate step/save
+settings.
 
 On Ascend, keep `HCCL_SOCKET_IFNAME` and `GLOO_SOCKET_IFNAME` on the same
 reachable training NIC for every rank. The first HCCL collective happens while
