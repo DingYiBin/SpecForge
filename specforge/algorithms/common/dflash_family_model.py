@@ -2,6 +2,7 @@
 """DFlash-family training models and shared masking helpers."""
 
 import math
+import os
 from typing import Dict, Optional, Tuple
 
 import torch
@@ -809,6 +810,14 @@ class OnlineDSparkModel(OnlineDFlashModel):
         self.dspark_opd_logprob_min_clamp = float(dspark_opd_logprob_min_clamp)
         self.dspark_opd_loss_max_clamp = float(dspark_opd_loss_max_clamp)
         self.recompute_loss = bool(recompute_loss)
+        # Opt-in diagnostics: the DSpark CE/L1/accept metrics only describe the
+        # draft. Set SPECFORGE_DEBUG_DSPARK_TARGET=1 to also log teacher-side
+        # (target_last_hidden_states -> lm_head) CE/top1/token-prob and the
+        # feature statistics, so a near-uniform draft loss can be split into
+        # "teacher features are broken" vs "draft can't use good features".
+        self.debug_target_metrics = os.environ.get(
+            "SPECFORGE_DEBUG_DSPARK_TARGET", "0"
+        ).lower() not in ("", "0", "false", "no", "off")
 
     def _build_anchor_candidate_mask(
         self,
@@ -1282,6 +1291,10 @@ class OnlineDSparkModel(OnlineDFlashModel):
         kl_loss_sum = loss_weight_mask.new_zeros(())
         confidence_loss_sum = loss_weight_mask.new_zeros(())
         confidence_abs_error_sum = loss_weight_mask.new_zeros(())
+        teacher_ce_sum = loss_weight_mask.new_zeros(())
+        teacher_prob_sum = loss_weight_mask.new_zeros(())
+        teacher_top1_sum = loss_weight_mask.new_zeros(())
+        teacher_denom = loss_weight_mask.new_zeros(())
         position_sums = []
         position_denoms = []
         eval_metric_sums = {}
@@ -1338,6 +1351,28 @@ class OnlineDSparkModel(OnlineDFlashModel):
                 ce_p, l1_p, kl_p, conf_err_p = self._pos_loss(
                     dl_p, tl_p, tids_p, cconf_p
                 )
+
+            if self.debug_target_metrics and tl_p is not None:
+                with torch.no_grad():
+                    t_ce_p = F.cross_entropy(
+                        tl_p.reshape(-1, tl_p.size(-1)),
+                        tids_p.reshape(-1),
+                        reduction="none",
+                    ).view_as(tids_p)
+                    t_prob_p = torch.softmax(
+                        tl_p.float(), dim=-1
+                    ).gather(-1, tids_p.unsqueeze(-1)).squeeze(-1)
+                    t_top1_p = (tl_p.argmax(dim=-1) == tids_p).to(
+                        torch.float32
+                    )
+                    teacher_ce_sum = teacher_ce_sum + (t_ce_p * wmask_p).sum()
+                    teacher_prob_sum = (
+                        teacher_prob_sum + (t_prob_p * wmask_p).sum()
+                    )
+                    teacher_top1_sum = (
+                        teacher_top1_sum + (t_top1_p * wmask_p).sum()
+                    )
+                    teacher_denom = teacher_denom + wmask_p.sum()
 
             ce_position_sum = (ce_p * wmask_p).sum()
             position_denom = wmask_p.sum()
@@ -1404,6 +1439,20 @@ class OnlineDSparkModel(OnlineDFlashModel):
             )
             eval_metric_sums.update(accept_sums)
             eval_metric_denoms.update(accept_denoms)
+
+        if self.debug_target_metrics:
+            # Teacher-side sanity: a healthy target_last_hidden_states + lm_head
+            # should give teacher_ce in the low single digits and a high
+            # teacher_top1, while the draft starts near ln(vocab). Always emit
+            # the keys (even with a zero denominator) so the logging-window
+            # metric schema stays constant across micro-batches.
+            for name, value in (
+                ("teacher_ce", teacher_ce_sum),
+                ("teacher_top1", teacher_top1_sum),
+                ("teacher_token_prob", teacher_prob_sum),
+            ):
+                eval_metric_sums[name] = value.detach()
+                eval_metric_denoms[name] = teacher_denom.detach()
 
         if self.dspark_loss_mode == "original":
             objective_sum = (
@@ -1610,6 +1659,23 @@ class OnlineDSparkModel(OnlineDFlashModel):
             confidence_pred=confidence_pred,
             aligned_target_logits=aligned_target_logits,
         )
+        if self.debug_target_metrics:
+            sums = metrics["eval_metric_sums"]
+            denoms = metrics["eval_metric_denoms"]
+            feature_stats = {"aux_hidden_states": hidden_states}
+            if target_last_hidden_states is not None:
+                feature_stats["target_last_hidden_states"] = (
+                    target_last_hidden_states
+                )
+            for name, value in feature_stats.items():
+                flat = value.detach().float()
+                one = flat.new_ones(())
+                sums[f"{name}_std"] = flat.std(unbiased=False)
+                sums[f"{name}_absmax"] = flat.abs().max()
+                sums[f"{name}_absmean"] = flat.abs().mean()
+                denoms[f"{name}_std"] = one
+                denoms[f"{name}_absmax"] = one
+                denoms[f"{name}_absmean"] = one
         if selected_opd is not None:
             (
                 _,
