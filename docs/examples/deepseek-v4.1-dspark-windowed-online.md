@@ -157,6 +157,14 @@ On an 8-GPU node, override `deployment.trainer.nproc_per_node=8` and use the
 matching `CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7`; DP is always
 `nnodes * nproc_per_node`.
 
+A checked-in smoke launcher is available at
+`tools/scripts/run_dsv41_windowed_smoke.sh`. It sets the 16-die A3 visibility and
+HCCL interface, points at the local DS4.1 checkpoint and token bin, and runs two
+optimizer steps (16 DP x 2 steps = one 32-child parent group). Override the
+variables listed at the top of the script for other hosts; for a production
+launch, remove the `training.max_steps`/`total_steps`/`save_interval` overrides
+and use a stable `RUN_ID`/`OUTPUT_DIR`.
+
 On Ascend, keep `HCCL_SOCKET_IFNAME` and `GLOO_SOCKET_IFNAME` on the same
 reachable training NIC for every rank. The first HCCL collective happens while
 building the model bundle; if the log reports unconnected ranks such as
