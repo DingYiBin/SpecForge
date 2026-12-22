@@ -135,7 +135,13 @@ Start vLLM-xyserve and Mooncake first. The checked-in recipe targets an
 8-card/16-die A3 node (16 DP, `nproc_per_node: 16`):
 
 ```bash
-ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15 \
+export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+export HCCL_CONNECT_TIMEOUT=7200
+export HCCL_EXEC_TIMEOUT=7200
+export HCCL_SOCKET_IFNAME=<training-nic>  # e.g. enp23s0f3; verify with ip -br addr
+export GLOO_SOCKET_IFNAME=<training-nic>
+export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
+
 uv run --active --no-sync specforge train \
   --config examples/configs/deepseek-v4.1-flash-dspark-windowed-online.yaml \
   model.target_model_path=/path/to/DeepSeek-V4.1-Flash-1017 \
@@ -150,6 +156,13 @@ uv run --active --no-sync specforge train \
 On an 8-GPU node, override `deployment.trainer.nproc_per_node=8` and use the
 matching `CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7`; DP is always
 `nnodes * nproc_per_node`.
+
+On Ascend, keep `HCCL_SOCKET_IFNAME` and `GLOO_SOCKET_IFNAME` on the same
+reachable training NIC for every rank. The first HCCL collective happens while
+building the model bundle; if the log reports unconnected ranks such as
+`[2, 11]`, check those ranks' earlier logs for a crash, then raise
+`HCCL_CONNECT_TIMEOUT`/`HCCL_EXEC_TIMEOUT` and remove `docker0`/`lo` from the
+interface choice.
 
 `deployment.disaggregated.spill_root` must be shared by the producer and every
 trainer rank. With one node, a node-local `/tmp` tmpfs is the intended path.
