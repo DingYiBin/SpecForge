@@ -203,12 +203,14 @@ class XyServeServerCaptureAdapter:
             )
         return tensors
 
-    def _spec_capture_payload(self, task: PromptTask) -> Dict[str, Any]:
+    def _spec_capture_payload(
+        self, task: PromptTask, *, generation: int
+    ) -> Dict[str, Any]:
         features = self._server_features()
         return {
             "store_id": str(self.store.store_id),
             "sample_id": self._sample_id(task),
-            "gen": 1,
+            "gen": int(generation),
             "replace": int(task.attempt) > 0,
             "features": features,
         }
@@ -327,7 +329,9 @@ class XyServeServerCaptureAdapter:
         self, task: PromptTask, *, capture: CaptureConfig
     ) -> Union[SampleRef, ServerCaptureFailure]:
         sample_id = self._sample_id(task)
-        generation = 1
+        # Each retry uses a fresh generation so a stale status object left by
+        # an earlier attempt cannot be mistaken for the new capture result.
+        generation = int(task.attempt) + 1
         server_features = self._server_features()
         local_tensors = self._local_tensors(task)
         local_specs = {
@@ -343,7 +347,7 @@ class XyServeServerCaptureAdapter:
         self.store.track_external_attempt(
             sample_id, generation=generation, feature_names=feature_names
         )
-        spec = self._spec_capture_payload(task)
+        spec = self._spec_capture_payload(task, generation=generation)
         body = {
             "model": self.model_name,
             "prompt": list(task.payload["input_ids"]),
@@ -391,12 +395,16 @@ class XyServeServerCaptureAdapter:
                 f"{task.task_id}: {identity} != {expected_identity}"
             )
         if status.get("status") != "ok":
+            error = status.get("error", "capture status is not ok")
+            logger.warning(
+                "vLLM-xyserve capture failed for sample=%s generation=%s: %s",
+                sample_id,
+                generation,
+                error,
+            )
             return ServerCaptureFailure(
                 task_id=task.task_id,
-                reason=(
-                    "xyserve_capture:"
-                    f"{status.get('error', 'capture status is not ok')}"
-                ),
+                reason=f"xyserve_capture:{error}",
                 retryable=True,
             )
         self.store.write_external_features(

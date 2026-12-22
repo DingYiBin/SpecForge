@@ -20,6 +20,7 @@ schema, not here.
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, List, Optional, Protocol
 
 from specforge.inference.batch_partition import TargetBatchPartition
@@ -29,6 +30,8 @@ from specforge.inference.capture import (
     verify_capture,
 )
 from specforge.runtime.contracts import PromptTask, SampleRef, SampleRefGroup
+
+logger = logging.getLogger(__name__)
 
 # health states: a worker REPORTS health; the controller decides scheduling.
 HEALTH_STATES = ("starting", "ready", "paused", "draining", "unhealthy", "stopped")
@@ -319,6 +322,13 @@ class RolloutWorker:
                 self._inflight = 0
                 raise TypeError(reason)
             self._recent_failures.append(str(reason))
+            logger.warning(
+                "capture failed for task=%s worker=%s retryable=%s: %s",
+                task_id,
+                self.worker_id,
+                retryable,
+                reason,
+            )
             self.controller.fail_prompt_tasks(
                 self.worker_id, [task_id], reason=str(reason), retryable=retryable
             )
