@@ -11,6 +11,8 @@
 #   TRAIN_BIN, CAPTURE_URL, MASTER_ADDR, MASTER_RPC_PORT, MASTER_METADATA_PORT
 #   NPROC_PER_NODE, ASCEND_RT_VISIBLE_DEVICES, HCCL_SOCKET_IFNAME
 #   OUTPUT_DIR, RUN_ID, SPILL_ROOT, SMOKE_STEPS, SPECFORGE_BIN
+#   DSPARK_CE_LOSS_ALPHA, DSPARK_L1_LOSS_ALPHA,
+#   DSPARK_CONFIDENCE_HEAD_ALPHA, DSPARK_OPD_LOSS_ALPHA
 set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -44,6 +46,14 @@ RUN_ID="${RUN_ID:-dsv4.1-windowed-smoke-${RUN_STAMP}}"
 OUTPUT_DIR="${OUTPUT_DIR:-/share/d00646319/dsv41-windowed/run-smoke-${RUN_STAMP}}"
 # 16 DP * 2 steps = 32 children = one 32-child parent group.
 SMOKE_STEPS="${SMOKE_STEPS:-2}"
+
+# The capture features are teacher-forced target prefill states, not target-
+# model rollouts. Use pure distribution L1 by default; the checked-in recipe's
+# 0.1/0.9 CE/L1 default remains available by exporting these variables.
+DSPARK_CE_LOSS_ALPHA="${DSPARK_CE_LOSS_ALPHA:-0.0}"
+DSPARK_L1_LOSS_ALPHA="${DSPARK_L1_LOSS_ALPHA:-1.0}"
+DSPARK_CONFIDENCE_HEAD_ALPHA="${DSPARK_CONFIDENCE_HEAD_ALPHA:-1.0}"
+DSPARK_OPD_LOSS_ALPHA="${DSPARK_OPD_LOSS_ALPHA:-0.0}"
 
 if [[ ! -f "$CONFIG" ]]; then
     echo "ERROR: config not found: $CONFIG (run from the SpecForge repo)" >&2
@@ -84,6 +94,7 @@ DS4.1 DSpark windowed smoke
   HCCL/GLOO interface : $HCCL_SOCKET_IFNAME
   DP processes        : $NPROC_PER_NODE
   smoke optimizer steps: $SMOKE_STEPS
+  loss (CE/L1/conf/OPD): $DSPARK_CE_LOSS_ALPHA / $DSPARK_L1_LOSS_ALPHA / $DSPARK_CONFIDENCE_HEAD_ALPHA / $DSPARK_OPD_LOSS_ALPHA
   run id              : $RUN_ID
   output dir          : $OUTPUT_DIR
 EOF
@@ -105,6 +116,10 @@ CMD=(
     "output_dir=$OUTPUT_DIR"
     "deployment.disaggregated.control_dir=$OUTPUT_DIR/control"
     "deployment.disaggregated.consumer_state_dir=$OUTPUT_DIR/consumer-state"
+    "training.dspark_ce_loss_alpha=$DSPARK_CE_LOSS_ALPHA"
+    "training.dspark_l1_loss_alpha=$DSPARK_L1_LOSS_ALPHA"
+    "training.dspark_confidence_head_alpha=$DSPARK_CONFIDENCE_HEAD_ALPHA"
+    "training.dspark_opd_loss_alpha=$DSPARK_OPD_LOSS_ALPHA"
     "training.max_steps=$SMOKE_STEPS"
     "training.total_steps=$SMOKE_STEPS"
     "training.save_interval=$SMOKE_STEPS"
