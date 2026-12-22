@@ -1,10 +1,13 @@
 # DeepSeek-V4.1 Flash DSpark windowed online training.
 #
 # The vLLM-xyserve capture server writes one long parent capture
-# (48 overlapping 1024-token children; parent length 43136). SpecForge fans the
+# (32 overlapping 1024-token children; parent length 28800 = 128 + 32 * 896).
+# SpecForge fans the
 # parent out into spill-file children on the producer node. The server must be
 # launched with a DeepSeek-V4.1-capable vLLM-xyserve build, its spec-capture
-# switch enabled, and max-model-len/max-num-batched-tokens >= 43137.
+# switch enabled, and max-model-len/max-num-batched-tokens >= 28801. An existing
+# 32769-context capture server is sufficient; increase to 43137 only if you use
+# the larger 48-child geometry.
 model:
   target_model_path: "/path/to/DeepSeek-V4.1-Flash-1017"
   draft_model_config: "configs/deepseek-v4.1-flash-dspark.json"
@@ -20,14 +23,14 @@ model:
   attention_chunk_size: 64
 
 data:
-  # Flat little-endian int32 token ring. One parent is 43136 tokens.
+  # Flat little-endian int32 token ring. One parent is 28800 tokens.
   # Build with scripts/prepare_dsv41_chat_bin.py (writes train.bin/val.bin).
   parent_bin_path: "/path/to/train.bin"
   max_length: 1024
   windowed_online:
     child_length: 1024
     overlap: 128
-    children_per_parent: 48
+    children_per_parent: 32
     shuffle_parents: true
     wrap_around: true
   dataloader_num_workers: 0
@@ -63,7 +66,7 @@ runtime:
   in_flight_low_watermark: 48
   resident_high_watermark_bytes: 1073741824
   resident_low_watermark_bytes: 0
-  # Two 43k-token parent groups fan out to ~4 GiB of bf16 child files.
+  # 96 children = three 32-child parent groups, ~4 GiB of bf16 child files.
   feature_store_max_resident_bytes: 8589934592
 
 run_id: "deepseek-v4.1-dspark-windowed-online"

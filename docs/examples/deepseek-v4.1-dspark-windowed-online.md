@@ -3,10 +3,12 @@
 This recipe trains only the three DeepSeek-V4.1 `mtp.*` DSpark layers from a
 streaming int32 token ring. One long parent prompt is captured by an external
 vLLM-xyserve server and fanned out by the SpecForge producer into overlapping
-1024-token child windows. The default geometry is 48 children with overlap 128:
+1024-token child windows. The checked-in recipe uses 32 children with overlap
+128:
 
 ```text
-parent_length = 1024 + (48 - 1) * (1024 - 128) = 43136 tokens
+parent_length = 1024 + (32 - 1) * (1024 - 128) = 28800 tokens
+             = 128 + 32 * 896
 ```
 
 The draft config is `configs/deepseek-v4.1-flash-dspark.json`. The complete
@@ -19,7 +21,9 @@ path (`VLLM_XYSERVE_ENABLE_SPEC_CAPTURE=1`). The capture deployment must:
 
 - disable chunked prefill, prefix caching, and V4.1 bounded replay;
 - not attach a KV connector;
-- set `max-model-len` and `max-num-batched-tokens` to at least 43137;
+- set `max-model-len` and `max-num-batched-tokens` to at least 28801 (the
+existing 32769-context capture deployment is sufficient for 28800-token
+parents; use 43137 only if you switch to 48 children);
 - set `V41_AUX_CAPTURE_BF16=1` (recommended for the long parent);
 - use the same Mooncake master/metadata/protocol as SpecForge;
 - expose the OpenAI model name configured as `model.served_model_name`;
@@ -179,10 +183,9 @@ This sends a request through the capture server, waits for the Mooncake status
 object, and compares the fetched `token_ids` element-wise with the sent prompt.
 Use `--token-ids-file` with real tokens from `train.bin` when checking an exact
 parent. `--num-tokens 1024` is the quick transport/status check. To validate the
-real 43136-token parent, first restart the capture server with the windowed
-capture config (`max-model-len` and `max-num-batched-tokens` at 43137), then use
-`--num-tokens 43136`. If the server reports a maximum context length of 32769,
-it is still running the old capture configuration.
+real 28800-token parent, the same capture server that reports a 32769 maximum
+context is sufficient; use `--num-tokens 28800`. Increase the capture context to
+43137 only if you deliberately use the 48-child geometry.
 
 For a pure Mooncake master/transport check without a capture server, use the
 vendored `tools/scripts/test-mooncake-tcp.sh` in two terminals; the `put` side
@@ -204,7 +207,7 @@ python -m pytest \
   tests/test_runtime/test_windowed_capture.py -q
 ```
 
-A 43k-token parent must fit in one prefill on the capture server. If the
+A 28.8k-token parent must fit in one prefill on the capture server. If the
 first request fails with a status error mentioning chunked prefill, prefix
 cache, or bounded replay, re-check the vLLM-xyserve capture deployment flags;
 SpecForge rejects a captured sequence whose length differs from the parent.
