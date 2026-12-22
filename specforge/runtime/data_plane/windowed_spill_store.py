@@ -82,6 +82,25 @@ def _sanitize_component(raw: str) -> str:
     return raw.replace(_COLON, _COLON_ESC)
 
 
+def _keep_spill_files() -> bool:
+    """Diagnostics: keep child files that would normally be aborted.
+
+    Consumers delete each child after its optimizer-boundary durable ack and
+    the producer deletes every published child when its attempt ends, so a
+    finished run normally leaves an empty spill directory. Set
+    SPECFORGE_KEEP_SPILL=1 for a short run to retain the files for
+    ``tools/scripts/inspect_dsv41_spill.py``. The spill budget still counts
+    these files, so do not leave it enabled for long runs.
+    """
+    return os.environ.get("SPECFORGE_KEEP_SPILL", "0").lower() not in (
+        "",
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
 def _spill_dir_bytes(root: str) -> int:
     """Recursive byte size of a directory tree (files + directories)."""
     total = 0
@@ -296,6 +315,14 @@ class WindowedFileSpillStore:
         head, sep, tail = sid.rpartition(":")
         if sep and head and tail.startswith("w") and tail[1:].isdigit():
             path = self._child_path(sid)
+            if _keep_spill_files():
+                logger.info(
+                    "keeping spill file %s (SPECFORGE_KEEP_SPILL); "
+                    "abort reason=%s",
+                    path,
+                    reason,
+                )
+                return
             try:
                 os.remove(path)
             except FileNotFoundError:
