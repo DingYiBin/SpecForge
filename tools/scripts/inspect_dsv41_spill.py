@@ -19,6 +19,13 @@ Run it on the training node, in the SpecForge environment:
         --spill-dir /tmp/specforge-spill/<run_id> \
         --model-path /path/to/DeepSeek-V4.1-Flash-1214 \
         --max-files 4
+
+``<run_id>`` is the value printed as ``run id`` by the smoke launcher, and
+``/tmp/specforge-spill`` is the launcher's default ``SPILL_ROOT``.  These are
+NOT the training output directory: ``{output_dir}/{run_id}-latest/`` only holds
+``training_state*.pt``.  Children are removed after each optimizer-boundary
+durable ack and again at the end of the producer attempt, so launch a short
+run with ``SPECFORGE_KEEP_SPILL=1`` to retain them for this script.
 """
 
 from __future__ import annotations
@@ -207,7 +214,17 @@ def main() -> int:
     args = _parse_args()
     files = _iter_ckpts(args.spill_dir)
     if not files:
-        print(f"no .ckpt files under {args.spill_dir}", file=sys.stderr)
+        print(f"no windowed spill .ckpt files under {args.spill_dir}", file=sys.stderr)
+        print(
+            "hint: spill children live under {spill_root}/{run_id} (default "
+            "spill_root=/tmp/specforge-spill), NOT in the training output "
+            "directory. A finished run usually leaves none: consumers delete "
+            "each child at its optimizer-boundary ack and the producer deletes "
+            "every published child when the attempt ends. Re-run a short job "
+            "with SPECFORGE_KEEP_SPILL=1 and point --spill-dir at "
+            "/tmp/specforge-spill/<run_id>.",
+            file=sys.stderr,
+        )
         return 1
     print(f"found {len(files)} spill file(s) under {args.spill_dir}")
 
