@@ -143,6 +143,132 @@ def _find_weight_file(model_path: str, key: str):
     return None
 
 
+def _aux_consistency(tensors) -> None:
+    """Check that the draft input feature (aux) looks like the teacher's stream."""
+    import torch
+
+    if "hidden_states" not in tensors or "target_last_hidden_states" not in tensors:
+        return
+    aux = tensors["hidden_states"]
+    target = tensors["target_last_hidden_states"]
+    if aux.ndim < 3 or target.ndim < 3:
+        return
+    aux = aux[0].float()
+    target = target[0].float()
+    width = aux.shape[-1]
+    target_width = target.shape[-1]
+    if width % target_width != 0:
+        print(f"  aux width {width} is not a multiple of target {target_width}")
+        return
+    layers = width // target_width
+    if aux.shape[0] != target.shape[0]:
+        print(
+            f"  aux/target length mismatch: {aux.shape[0]} != {target.shape[0]}"
+        )
+        return
+    slices = aux.view(aux.shape[0], layers, target_width)
+    print(f"  aux slices ({layers} x {target_width}):")
+    for index in range(layers):
+        chunk = slices[:, index]
+        print(
+            f"    layer_slice[{index}]: std={float(chunk.std(unbiased=False)):.4g} "
+            f"absmax={float(chunk.abs().max()):.4g} "
+            f"absmean={float(chunk.abs().mean()):.4g}"
+        )
+    target_norm = target.norm(dim=-1).clamp_min(1e-6)
+    for index in range(layers):
+        chunk = slices[:, index]
+        cos = ((chunk * target).sum(dim=-1) / (chunk.norm(dim=-1).clamp_min(1e-6) * target_norm))
+        maxdiff = (chunk - target).abs().max()
+        if float(maxdiff) == 0.0:
+            print(f"    layer_slice[{index}] == target_last_hidden_states (DUPLICATED)")
+        print(
+            f"    cos(layer_slice[{index}], target_last_hidden_states)="
+            f"{float(cos.mean()):.3f} max_abs_diff={float(maxdiff):.4g}"
+        )
+    for i in range(layers):
+        for j in range(i + 1, layers):
+            a = slices[:, i].flatten()
+            b = slices[:, j].flatten()
+            cos = (a @ b) / (a.norm() * b.norm()).clamp_min(1e-6)
+            same = bool(torch.equal(slices[:, i], slices[:, j]))
+            print(
+                f"    slice[{i}] vs slice[{j}]: cos={float(cos):.4f} "
+                f"identical={same}"
+            )
+
+
+def _markov_probe(
+    tensors, model_path: str, max_tokens: int, stage: int = 2
+) -> None:
+    """Score the markov-head bigram bias alone on the same tokens.
+
+    Compares the CE the draft's previous-token logit bias can explain vs the
+    logged draft CE. If markov-only CE is already close to the logged draft CE,
+    the 3-stage draft transformer contributes almost nothing and the aux
+    features (or the draft forward) are broken.
+    """
+    import torch
+
+    from safetensors import safe_open
+
+    if "input_ids" not in tensors:
+        return
+    candidates = [
+        (f"mtp.{stage}.markov_head.embed.weight", f"mtp.{stage}.markov_head.head.weight"),
+        (f"mtp.{stage}.markov_head.markov_w1.weight", f"mtp.{stage}.markov_head.markov_w2.weight"),
+    ]
+    pair = next(
+        (
+            keys
+            for keys in candidates
+            if _find_weight_file(model_path, keys[1]) is not None
+            and _find_weight_file(model_path, keys[0]) is not None
+        ),
+        None,
+    )
+    if pair is None:
+        print("  markov probe skipped: markov_head embed/head not found")
+        return
+    w1_file = _find_weight_file(model_path, pair[0])
+    w2_file = _find_weight_file(model_path, pair[1])
+    with safe_open(w1_file, framework="pt") as handle:
+        w1 = handle.get_tensor(pair[0]).float()
+    with safe_open(w2_file, framework="pt") as handle:
+        w2 = handle.get_tensor(pair[1]).float()
+    if w1.ndim != 2 or w2.ndim != 2 or w1.shape[1] != w2.shape[1]:
+        print(
+            "  markov probe skipped: unexpected markov shapes "
+            f"{tuple(w1.shape)} / {tuple(w2.shape)}"
+        )
+        return
+
+    input_ids = tensors["input_ids"][0]
+    mask = tensors.get("loss_mask")
+    seq_len = int(input_ids.shape[0])
+    positions = [
+        i
+        for i in range(1, seq_len - 1)
+        if (mask is None or int(mask.reshape(-1)[i]) > 0)
+        and 0 <= int(input_ids[i]) < w1.shape[0]
+        and 0 <= int(input_ids[i + 1]) < w1.shape[0]
+    ]
+    if not positions:
+        return
+    step = max(1, len(positions) // max(max_tokens, 1))
+    positions = positions[::step][:max_tokens]
+    prev = input_ids[torch.tensor(positions, dtype=torch.long)]
+    nxt = input_ids[torch.tensor(positions, dtype=torch.long) + 1]
+    logits = w1.index_select(0, prev) @ w2.t()
+    log_probs = torch.log_softmax(logits, dim=-1)
+    ce = -log_probs.gather(1, nxt.unsqueeze(-1)).squeeze(-1)
+    top1 = (logits.argmax(dim=-1) == nxt).float()
+    print(
+        f"  markov-only bigram ({len(positions)} positions): "
+        f"ce={float(ce.mean()):.3f} top1={float(top1.mean()):.3f}"
+    )
+
+
 def _teacher_check(
     path: str, tensors, model_path: str, lm_head_key: str, max_tokens: int
 ) -> None:
@@ -251,6 +377,7 @@ def main() -> int:
             )
             if width != 3 * target_width:
                 print("  !! aux feature is not a 3-layer concat of target width")
+            _aux_consistency(tensors)
         inspected += 1
 
     # Overlap / stride consistency inside each parent group.
@@ -294,6 +421,7 @@ def main() -> int:
             _teacher_check(
                 path, tensors, args.model_path, args.lm_head_key, args.sample_tokens
             )
+            _markov_probe(tensors, args.model_path, args.sample_tokens)
     return 0
 
 
