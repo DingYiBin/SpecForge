@@ -1556,6 +1556,20 @@ class OnlineDSparkModel(OnlineDFlashModel):
                 "flex_attention is not available on this device; use sdpa/eager."
             )
         bsz = input_ids.shape[0]
+        seq_len = input_ids.shape[1]
+        # Streaming client features may arrive as fp32 (a capture server that
+        # did not set V41_AUX_CAPTURE_BF16 still reports float32 aux), while
+        # the draft and target head run in the configured bf16 dtype. Match the
+        # head dtype before mixing activations so the forward uses the same
+        # precision contract as the bf16 offline cache.
+        head_dtype = self.lm_head.weight.dtype
+        if hidden_states.dtype != head_dtype:
+            hidden_states = hidden_states.to(head_dtype)
+        if (
+            target_last_hidden_states is not None
+            and target_last_hidden_states.dtype != head_dtype
+        ):
+            target_last_hidden_states = target_last_hidden_states.to(head_dtype)
         opd_values = (
             opd_anchor_positions,
             opd_draft_token_ids,
@@ -1676,6 +1690,58 @@ class OnlineDSparkModel(OnlineDFlashModel):
                 denoms[f"{name}_std"] = one
                 denoms[f"{name}_absmax"] = one
                 denoms[f"{name}_absmean"] = one
+            # Draft-side decomposition: base logits (lm_head(draft hidden))
+            # vs the markov previous-token bias, plus label-shift probes. The
+            # logged draft CE alone cannot tell whether the transformer output
+            # is tiny, swamped by the markov bias, or shifted by one token.
+            with torch.no_grad():
+                for name, value in (
+                    ("draft_hidden", output_hidden),
+                    ("base_logits", base_logits),
+                    ("markov_bias", draft_logits - base_logits),
+                    ("draft_logits", draft_logits),
+                ):
+                    flat = value.detach().float()
+                    one = flat.new_ones(())
+                    sums[f"{name}_std"] = flat.std(unbiased=False)
+                    sums[f"{name}_absmax"] = flat.abs().max()
+                    denoms[f"{name}_std"] = one
+                    denoms[f"{name}_absmax"] = one
+                w = eval_mask.to(torch.float32)
+                vocab = draft_logits.size(-1)
+                flat_logits = draft_logits.reshape(-1, vocab)
+                base_flat = base_logits.reshape(-1, vocab)
+                for shift_name, delta in (("prev", -1), ("cur", 0), ("next", 1)):
+                    shift_idx = (safe_label_indices + delta).clamp(
+                        0, seq_len - 1
+                    )
+                    ids = torch.gather(
+                        input_ids.unsqueeze(1).expand(
+                            -1, shift_idx.size(1), -1
+                        ),
+                        2,
+                        shift_idx,
+                    )
+                    ce = F.cross_entropy(
+                        flat_logits,
+                        ids.reshape(-1),
+                        reduction="none",
+                    ).view_as(ids)
+                    base_ce = F.cross_entropy(
+                        base_flat,
+                        ids.reshape(-1),
+                        reduction="none",
+                    ).view_as(ids)
+                    top1 = (
+                        flat_logits.argmax(dim=-1).view_as(ids) == ids
+                    ).to(torch.float32)
+                    for key, value in (
+                        (f"draft_ce_{shift_name}", (ce * w).sum()),
+                        (f"draft_base_ce_{shift_name}", (base_ce * w).sum()),
+                        (f"draft_top1_{shift_name}", (top1 * w).sum()),
+                    ):
+                        sums[key] = value
+                        denoms[key] = w.sum()
         if selected_opd is not None:
             (
                 _,
