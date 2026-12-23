@@ -131,15 +131,9 @@ def _slice_meta(model_dir: str, weight_map: dict, key: str):
             tensor = handle.get_tensor(key)
             return tensor.dtype, tuple(tensor.shape)
         shape = tuple(sl.get_shape())
-        getter = getattr(sl, "get_dtype", None)
-        dtype = None
-        if callable(getter):
-            try:
-                dtype = getter()
-            except Exception:
-                dtype = None
-        if dtype is None:
-            dtype = sl[0:1].dtype
+        # Read one row to get the torch dtype (get_dtype may return a short
+        # safetensors tag like "F32").
+        dtype = sl[0:1].dtype
         return dtype, shape
 
 
