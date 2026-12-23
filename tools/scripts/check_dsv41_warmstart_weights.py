@@ -39,6 +39,7 @@ import argparse
 import collections
 import json
 import os
+import re
 import sys
 
 INDEX_FILE = "model.safetensors.index.json"
@@ -57,7 +58,16 @@ def _parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument("--model-path", required=True)
-    parser.add_argument("--group-size", type=int, default=32)
+    parser.add_argument(
+        "--group-size",
+        type=int,
+        default=None,
+        help=(
+            "expert group size used when the model was built; must match "
+            "training config model.moe_train_group_size. Default: infer from "
+            "the saved expert_groups.*.experts.* keys"
+        ),
+    )
     parser.add_argument("--top", type=int, default=12)
     parser.add_argument(
         "--dtype",
@@ -131,11 +141,38 @@ def main() -> int:
     saved_dtypes = collections.Counter(str(v.dtype) for v in saved.values())
     print("saved dtype histogram:", dict(saved_dtypes))
 
+    group_size = args.group_size
+    if group_size is None:
+        pattern = re.compile(r"\.expert_groups\.(\d+)\.experts\.(\d+)\.")
+        groups: dict[int, set[int]] = {}
+        for key in saved:
+            match = pattern.search(key)
+            if match:
+                groups.setdefault(int(match.group(1)), set()).add(
+                    int(match.group(2))
+                )
+        if groups:
+            group_size = max(len(expert_ids) for expert_ids in groups.values())
+            print(
+                f"inferred moe_train_group_size={group_size} "
+                f"({len(groups)} expert groups in saved state)"
+            )
+        else:
+            group_size = 32
+            print("no expert_groups keys found; using moe_train_group_size=32")
+
     model_keys = set(saved)
-    key_map = build_ckpt_to_model_key_map(model_keys, ckpt_keys, args.group_size)
+    key_map = build_ckpt_to_model_key_map(model_keys, ckpt_keys, group_size)
     missing = sorted(model_keys - set(key_map))
     if missing:
         print(f"!! {len(missing)} model keys have no source key, e.g. {missing[:5]}")
+        if any("expert_groups" in key for key in missing):
+            print(
+                "   hint: many expert_groups keys unmapped -> the model's "
+                "moe_train_group_size differs from this group_size; the "
+                "training config sets model.moe_train_group_size (this repo's "
+                "windowed recipe uses 16)."
+            )
     print(f"mapped {len(key_map)}/{len(model_keys)} model keys to checkpoint keys")
 
     # Which quant companion keys does the source checkpoint actually use?
