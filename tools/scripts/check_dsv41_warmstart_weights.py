@@ -20,11 +20,8 @@ Run it in the SpecForge environment on the training node:
         --model-path /mnt/paas/kubernetes/kubelet/tmpModel/DeepSeek-V4.1-Flash-1214-w4a8-wo_b_w8
 
 Notes
-- For a post-load dump (SPECFORGE_DUMP_WARMSTART_WEIGHTS, taken right after the
-  warm start and before any optimizer step) every bf16/fp32 tensor must match
-  its source tensor *exactly* (diff 0), because the loader only does a
-  shape-checked copy and no dequantisation.  For a training_state.pt the
-  weights moved a few steps, so diff is roughly lr (1e-5) plus bf16 rounding.
+- A training_state.pt was saved after a few optimizer steps, so bf16/fp32
+  tensors differ from the source by roughly lr (1e-5) plus bf16 rounding.
   A mis-loaded tensor shows a difference comparable to its own standard
   deviation (ratio ~ O(1)), not ~1e-5.
 - int8/fp8 source tensors are dequantised with the same helpers the loader
@@ -52,10 +49,7 @@ def _parse_args() -> argparse.Namespace:
         "--training-state",
         dest="saved_state",
         required=True,
-        help=(
-            "either the SPECFORGE_DUMP_WARMSTART_WEIGHTS dump (post-load, "
-            "expected diff == 0) or a training_state.pt (after optimizer steps)"
-        ),
+        help="SpecForge training_state*.pt (after optimizer steps)",
     )
     parser.add_argument("--model-path", required=True)
     parser.add_argument(

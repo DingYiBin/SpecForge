@@ -24,8 +24,9 @@ Run it on the training node, in the SpecForge environment:
 ``/tmp/specforge-spill`` is the launcher's default ``SPILL_ROOT``.  These are
 NOT the training output directory: ``{output_dir}/{run_id}-latest/`` only holds
 ``training_state*.pt``.  Children are removed after each optimizer-boundary
-durable ack and again at the end of the producer attempt, so launch a short
-run with ``SPECFORGE_KEEP_SPILL=1`` to retain them for this script.
+durable ack and again at the end of the producer attempt; a successful run
+normally leaves an empty directory, so this script is useful only when files
+remain from a failed or interrupted run.
 """
 
 from __future__ import annotations
@@ -346,8 +347,8 @@ def main() -> int:
             "spill_root=/tmp/specforge-spill), NOT in the training output "
             "directory. A finished run usually leaves none: consumers delete "
             "each child at its optimizer-boundary ack and the producer deletes "
-            "every published child when the attempt ends. Re-run a short job "
-            "with SPECFORGE_KEEP_SPILL=1 and point --spill-dir at "
+            "every published child when the attempt ends; only failed or "
+            "interrupted runs can leave files under "
             "/tmp/specforge-spill/<run_id>.",
             file=sys.stderr,
         )

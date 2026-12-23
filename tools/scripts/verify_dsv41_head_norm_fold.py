@@ -648,17 +648,17 @@ def main() -> int:
             "The draft blocks and their final norm stay in the original basis, "
             "and the export carries unrotated draft leaves "
             f"({conv_leaf_embed[0] if conv_leaf_embed else '?'} / "
-            f"{conv_leaf_head[-1] if conv_leaf_head else '?'}). SpecForge "
-            "currently feeds the draft the rotated/folded target embed.weight "
-            "and head.weight, so draft base logits are in the wrong basis; "
-            "they are not merely scaled. The teacher path is unaffected "
-            "because target_last_hidden_states are in the rotated basis and "
-            "pair with the target head."
+            f"{conv_leaf_head[-1] if conv_leaf_head else '?'}). Before the "
+            "DSpark draft-leaf fix, SpecForge fed the draft the rotated/folded "
+            "target embed.weight and head.weight, so draft base logits were in "
+            "the wrong basis; they were not merely scaled. The teacher path is "
+            "unaffected because target_last_hidden_states are in the rotated "
+            "basis and pair with the target head."
         )
         print(
-            "  Fix: use the draft leaves for draft embeddings/base logits "
-            "(mtp.0.embed.weight and mtp.<last>.head.weight) and keep target "
-            "head.weight for the teacher distribution; do not rescale "
+            "  SpecForge now uses the draft leaves for draft embeddings/base "
+            "logits (mtp.0.embed.weight and mtp.<last>.head.weight) and keeps "
+            "target head.weight for the teacher distribution; do not rescale "
             "mtp.2.norm.weight."
         )
     else:
