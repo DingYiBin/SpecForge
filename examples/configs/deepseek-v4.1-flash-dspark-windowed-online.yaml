@@ -63,11 +63,18 @@ training:
 
 runtime:
   producer_lease: 1
+  # Two producer workers overlap one parent's capture with another's fanout.
+  producer_workers: 2
   in_flight_high_watermark: 96
   in_flight_low_watermark: 48
-  resident_high_watermark_bytes: 1073741824
-  resident_low_watermark_bytes: 0
-  # 96 children = three 32-child parent groups, ~4 GiB of bf16 child files.
+  # Keep at least one parent group resident so the producer can build the
+  # next group while the consumer trains on the current one. One group is
+  # ~2.19 GiB with fp32 aux (~1.25 GiB with V41_AUX_CAPTURE_BF16=1); these
+  # thresholds are safe for both.
+  resident_high_watermark_bytes: 3221225472
+  resident_low_watermark_bytes: 2684354560
+  # 96 children = three 32-child parent groups: ~4 GiB with bf16 aux,
+  # ~7 GiB with fp32 aux.
   feature_store_max_resident_bytes: 8589934592
 
 run_id: "deepseek-v4.1-dspark-windowed-online"
