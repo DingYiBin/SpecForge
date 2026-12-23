@@ -13,6 +13,7 @@
 #   OUTPUT_DIR, RUN_ID, SPILL_ROOT, SMOKE_STEPS, SAVE_INTERVAL, SPECFORGE_BIN
 #   SPECFORGE_KEEP_SPILL (keep child .ckpt files for inspection)
 #   SPECFORGE_VERIFY_WARMSTART (log the draft warm-start report)
+#   SPECFORGE_DUMP_WARMSTART_WEIGHTS (save post-load mtp.* weights to a .pt)
 #   DSPARK_CE_LOSS_ALPHA, DSPARK_L1_LOSS_ALPHA,
 #   DSPARK_CONFIDENCE_HEAD_ALPHA, DSPARK_OPD_LOSS_ALPHA
 set -euo pipefail

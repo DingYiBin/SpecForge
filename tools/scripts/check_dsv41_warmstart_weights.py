@@ -9,15 +9,24 @@ tensor with the corresponding tensor in the source HF checkpoint.
 
 Run it in the SpecForge environment on the training node:
 
+    # post-load dump (preferred: exact check, diff must be 0)
     python tools/scripts/check_dsv41_warmstart_weights.py \
-        --training-state /share/d00646319/dsv41-windowed/run-smoke-20261222-172639/dsv4.1-windowed-smoke-20261222-172639-latest/training_state.pt \
+        --saved-state /share/d00646319/dsv41-windowed/warmstart-dump.pt \
+        --model-path /mnt/paas/kubernetes/kubelet/tmpModel/DeepSeek-V4.1-Flash-1214-w4a8-wo_b_w8
+
+    # or an existing training checkpoint (after a few optimizer steps)
+    python tools/scripts/check_dsv41_warmstart_weights.py \
+        --saved-state /share/.../<run_id>-latest/training_state.pt \
         --model-path /mnt/paas/kubernetes/kubelet/tmpModel/DeepSeek-V4.1-Flash-1214-w4a8-wo_b_w8
 
 Notes
-- The weights were trained a few steps between warm start and the checkpoint,
-  so bf16/fp32 tensors are expected to differ by roughly lr (1e-5) plus bf16
-  rounding.  A mis-loaded tensor shows a difference comparable to its own
-  standard deviation (ratio ~ O(1)), not ~1e-5.
+- For a post-load dump (SPECFORGE_DUMP_WARMSTART_WEIGHTS, taken right after the
+  warm start and before any optimizer step) every bf16/fp32 tensor must match
+  its source tensor *exactly* (diff 0), because the loader only does a
+  shape-checked copy and no dequantisation.  For a training_state.pt the
+  weights moved a few steps, so diff is roughly lr (1e-5) plus bf16 rounding.
+  A mis-loaded tensor shows a difference comparable to its own standard
+  deviation (ratio ~ O(1)), not ~1e-5.
 - int8/fp8 source tensors are dequantised with the same helpers the loader
   used, so their comparison is a consistency check of the saved copy; the
   dtype/companion-key report is what tells you whether the checkpoint's quant
@@ -37,7 +46,16 @@ INDEX_FILE = "model.safetensors.index.json"
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--training-state", required=True)
+    parser.add_argument(
+        "--saved-state",
+        "--training-state",
+        dest="saved_state",
+        required=True,
+        help=(
+            "either the SPECFORGE_DUMP_WARMSTART_WEIGHTS dump (post-load, "
+            "expected diff == 0) or a training_state.pt (after optimizer steps)"
+        ),
+    )
     parser.add_argument("--model-path", required=True)
     parser.add_argument("--group-size", type=int, default=32)
     parser.add_argument("--top", type=int, default=12)
@@ -87,18 +105,18 @@ def main() -> int:
 
     try:
         state = torch.load(
-            args.training_state,
+            args.saved_state,
             map_location="cpu",
             weights_only=True,
             mmap=True,
         )
     except TypeError:
         state = torch.load(
-            args.training_state, map_location="cpu", weights_only=True
+            args.saved_state, map_location="cpu", weights_only=True
         )
     draft = state.get("draft_state_dict")
     if not isinstance(draft, dict) or not draft:
-        raise SystemExit(f"{args.training_state} has no draft_state_dict")
+        raise SystemExit(f"{args.saved_state} has no draft_state_dict")
     saved = {k: v for k, v in draft.items() if k.startswith("mtp.")}
     if not saved:
         raise SystemExit(
@@ -290,9 +308,10 @@ def main() -> int:
 
     print()
     print(
-        "verdict: ratios near 1 mean the tensor was replaced by a different "
-        "value; ratios << 1 (bf16/fp32 roughly <=1e-2 here) are consistent "
-        "with a small optimizer update plus rounding."
+        "verdict: a post-load dump must show diff=0 everywhere. ratios near 1 "
+        "mean the tensor was replaced by a different value; small ratios "
+        "(bf16/fp32 roughly <=1e-2) are consistent with optimizer steps plus "
+        "rounding for a training_state.pt."
     )
     return 0
 

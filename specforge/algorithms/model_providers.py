@@ -178,6 +178,56 @@ def peagle_resume_contract(
     }
 
 
+def _maybe_dump_warmstart_weights(draft_model: Any) -> None:
+    """Persist the post-warm-start draft weights for an offline value check.
+
+    Disabled by default. ``SPECFORGE_DUMP_WARMSTART_WEIGHTS=<file>.pt`` writes
+    the model's ``mtp.*`` state right after the warm start and the device/dtype
+    move (before any optimizer step or FSDP wrap), with the same
+    ``{"draft_state_dict": ...}`` shape as ``training_state.pt`` so
+    ``tools/scripts/check_dsv41_warmstart_weights.py`` can diff it against the
+    source checkpoint. Only rank 0 writes unless
+    ``SPECFORGE_DUMP_WARMSTART_ALL_RANKS=1``. Optional
+    ``SPECFORGE_DUMP_WARMSTART_MATCH=<substr>[,<substr>...]`` keeps only keys
+    containing one of the substrings (for a small sample dump); the full model
+    is tens of GiB.
+    """
+    path = os.environ.get("SPECFORGE_DUMP_WARMSTART_WEIGHTS")
+    if not path:
+        return
+    import torch
+
+    rank = 0
+    if torch.distributed.is_available() and torch.distributed.is_initialized():
+        rank = torch.distributed.get_rank()
+        if rank != 0 and not _flag("SPECFORGE_DUMP_WARMSTART_ALL_RANKS"):
+            return
+    if rank != 0:
+        root, extension = os.path.splitext(path)
+        path = f"{root}_rank{rank}{extension}"
+    match = [
+        item
+        for item in os.environ.get("SPECFORGE_DUMP_WARMSTART_MATCH", "").split(",")
+        if item
+    ]
+    state = {
+        name: value.detach().to("cpu")
+        for name, value in draft_model.state_dict().items()
+        if name.startswith("mtp.")
+        and (not match or any(item in name for item in match))
+    }
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    tmp_path = f"{path}.tmp"
+    torch.save({"draft_state_dict": state}, tmp_path)
+    os.replace(tmp_path, path)
+    print(
+        f"[warmstart-dump] wrote {len(state)} mtp tensors to {path} "
+        f"({sum(t.numel() * t.element_size() for t in state.values()) / 1e9:.1f} GB)",
+        flush=True,
+    )
+
+
 def _finish_registered_draft(
     cfg: Config,
     draft_config: PretrainedConfig,
@@ -186,11 +236,13 @@ def _finish_registered_draft(
     from specforge.modeling.auto import move_model_preserving_strict_fp32
 
     _warm_start(cfg, draft_model, draft_config)
-    return move_model_preserving_strict_fp32(
+    draft_model = move_model_preserving_strict_fp32(
         draft_model,
         device=_device(),
         dtype=_torch_dtype(cfg),
     )
+    _maybe_dump_warmstart_weights(draft_model)
+    return draft_model
 
 
 def build_registered_draft(cfg: Config, draft_config: PretrainedConfig):
