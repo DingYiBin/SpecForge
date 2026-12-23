@@ -164,6 +164,11 @@ class OnlineDFlashModel(nn.Module):
         self.draft_model = draft_model
         self.lm_head = target_lm_head
         self.embed_tokens = target_embed_tokens
+        # QuaRot-exported checkpoints rotate/fold the target head but keep the
+        # draft in the original basis, so the export carries a draft-owned
+        # pre-rotation head (mtp.<last>.head.weight). The model builder injects
+        # it; None keeps the historical shared-head behavior.
+        self.draft_lm_head = None
         self.block_size = block_size
         self.mask_token_id = mask_token_id
         self.attention_backend = attention_backend
@@ -175,6 +180,10 @@ class OnlineDFlashModel(nn.Module):
         self._cached_block_mask: Optional[BlockMask] = None
         self._cached_seq_len: Optional[int] = None
         self._cached_bsz: Optional[int] = None
+
+    def _draft_lm_head_module(self) -> nn.Module:
+        """LM head that projects draft hidden states to base logits."""
+        return self.draft_lm_head if self.draft_lm_head is not None else self.lm_head
 
     def _sample_anchor_positions(
         self, seq_len: int, loss_mask: torch.Tensor, device: torch.device
@@ -358,7 +367,7 @@ class OnlineDFlashModel(nn.Module):
             loss_mask=loss_mask,
         )
 
-        logits = self.lm_head(output_hidden)
+        logits = self._draft_lm_head_module()(output_hidden)
 
         # --- Labels: same-position prediction (position k predicts token anchor+k) ---
         label_offsets = torch.arange(0, self.block_size, device=device).view(1, 1, -1)
@@ -655,7 +664,7 @@ class OnlineDominoModel(OnlineDFlashModel):
         )
 
         bsz, n, bs = target_ids.shape
-        base_logits = self.lm_head(output_hidden)
+        base_logits = self._draft_lm_head_module()(output_hidden)
         hidden4d, prev_ids = self._build_domino_head_inputs(
             input_ids=input_ids,
             anchor_positions=anchor_positions,
@@ -1562,14 +1571,20 @@ class OnlineDSparkModel(OnlineDFlashModel):
         # the draft and target head run in the configured bf16 dtype. Match the
         # head dtype before mixing activations so the forward uses the same
         # precision contract as the bf16 offline cache.
-        head_dtype = self.lm_head.weight.dtype
-        if hidden_states.dtype != head_dtype:
-            hidden_states = hidden_states.to(head_dtype)
+        draft_dtype = getattr(
+            getattr(self._draft_lm_head_module(), "weight", None), "dtype", None
+        )
+        target_dtype = getattr(
+            getattr(self.lm_head, "weight", None), "dtype", None
+        )
+        if draft_dtype is not None and hidden_states.dtype != draft_dtype:
+            hidden_states = hidden_states.to(draft_dtype)
         if (
             target_last_hidden_states is not None
-            and target_last_hidden_states.dtype != head_dtype
+            and target_dtype is not None
+            and target_last_hidden_states.dtype != target_dtype
         ):
-            target_last_hidden_states = target_last_hidden_states.to(head_dtype)
+            target_last_hidden_states = target_last_hidden_states.to(target_dtype)
         opd_values = (
             opd_anchor_positions,
             opd_draft_token_ids,
@@ -1612,7 +1627,7 @@ class OnlineDSparkModel(OnlineDFlashModel):
             block_keep_mask=block_keep_mask,
         )
 
-        logits = self.lm_head(output_hidden)
+        logits = self._draft_lm_head_module()(output_hidden)
         num_blocks = anchor_positions.size(1)
         if use_opd and selected_opd is None:
             # Keep every FSDP rank on the same collective sequence when a

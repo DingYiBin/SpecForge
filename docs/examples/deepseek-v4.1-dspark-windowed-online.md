@@ -42,6 +42,26 @@ The request protocol is vLLM-xyserve-native: SpecForge sends one
 server. It does not use the SGLang `/generate` + `meta_info["spec_capture"]`
 transport.
 
+### QuaRot / w4a8 checkpoints
+
+A QuaRot-exported DeepSeek-V4.1 checkpoint (for example the `w4a8` build)
+rotates the backbone hidden basis and folds the target final RMSNorm into
+`head.weight`, so that `norm.weight` is all ones and `head.weight` is
+`head_orig * norm_orig @ R`. The DSpark draft blocks stay in the **original**
+(unrotated, un-folded) basis; the exporter therefore also writes the draft's
+own pre-rotation copies under `mtp.0.embed.weight` and
+`mtp.<last>.head.weight` (for the three-stage V4.1 draft:
+`mtp.2.head.weight`).
+
+SpecForge automatically detects those keys and uses the draft-owned embed/head
+for the draft's noise embeddings and base logits. The target `head.weight`
+(rotated and norm-folded) is still used for the teacher distribution, because
+target `target_last_hidden_states` are captured in the rotated basis. Do **not**
+rescale `mtp.2.norm.weight` for a QuaRot checkpoint; that would break the draft
+basis instead of fixing it. Check a checkpoint pair with
+`tools/scripts/verify_dsv41_head_norm_fold.py --original-dir <orig> --converted-dir <quant>`,
+which reports both the fold+rotation relation and the draft leaves.
+
 ## Build the token bin
 
 `data.parent_bin_path` must be a flat little-endian int32 token ring. The

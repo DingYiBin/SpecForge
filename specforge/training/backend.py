@@ -178,9 +178,11 @@ class FSDPTrainingBackend(TrainingBackend):
         inference inside the loss.  Sharding those frozen tables makes FSDP
         all-gather them before every optimizer window without saving optimizer
         memory, which is the wrong trade-off for the current trainer recipes.
+        QuaRot checkpoints also carry a draft-owned frozen head (draft_lm_head);
+        replicate it for the same reason.
         """
         modules = []
-        for name in ("lm_head", "embed_tokens"):
+        for name in ("lm_head", "embed_tokens", "draft_lm_head"):
             module = getattr(model, name, None)
             if not isinstance(module, nn.Module):
                 continue

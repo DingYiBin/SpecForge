@@ -446,6 +446,44 @@ class TestDFlashLosses(unittest.TestCase):
         want = (neg_log_q * weights).sum() / (weights.sum() + 1e-6)
         torch.testing.assert_close(loss, want, rtol=0, atol=1e-6)
 
+    def test_dspark_uses_draft_lm_head_for_draft_logits(self):
+        """A draft-owned head (QuaRot export) must win over the target head."""
+        bsz, n_blocks, block_size, vocab_size = self.logits.shape
+        target_logits = torch.randn_like(self.logits)
+        model = _make_dspark_model(
+            self.logits,
+            self.anchors,
+            self.keep_mask,
+            lm_head=_FixedHead(
+                target_logits.reshape(bsz, n_blocks * block_size, vocab_size)
+            ).double(),
+            dspark_ce_loss_alpha=1.0,
+            dspark_l1_loss_alpha=0.0,
+            dspark_confidence_head_alpha=0.0,
+        )
+        model.draft_lm_head = _FixedHead(
+            self.logits.reshape(bsz, n_blocks * block_size, vocab_size)
+        ).double()
+
+        loss, _accuracy, _metrics = model(
+            input_ids=self.input_ids,
+            hidden_states=self.hidden_states,
+            loss_mask=self.loss_mask,
+        )
+
+        targets, eval_mask = _dspark_targets_and_mask(
+            self.input_ids,
+            self.loss_mask,
+            self.anchors,
+            self.keep_mask,
+            block_size,
+        )
+        weights = eval_mask.double()
+        want = (
+            _neg_log_q(self.logits, targets) * weights
+        ).sum() / (weights.sum() + 1e-6)
+        torch.testing.assert_close(loss, want, rtol=0, atol=1e-6)
+
     def test_dspark_eval_anchor_sampling_is_deterministic(self):
         model = _make_dspark_model(
             self.logits,

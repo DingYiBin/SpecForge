@@ -405,6 +405,111 @@ def build_peagle_model(
     return AlgorithmModelParts(model=model, target_head=target_head)
 
 
+def _draft_leaf_source(
+    source: Any,
+) -> Optional[tuple[str, str, str, dict]]:
+    """Locate draft-owned pre-rotation embed/head keys in a QuaRot export.
+
+    DeepSeek-V4.1 QuaRot exports rotate the backbone and fold its final norm
+    into ``head.weight``, while the draft blocks stay in the original basis.
+    The exporter therefore writes the draft's own unrotated copies under
+    ``mtp.0.embed.weight`` and ``mtp.<last>.head.weight``.  Older checkpoints
+    have no such keys and share the target leaves.
+
+    Returns ``(model_dir, embed_key, head_key, weight_map)`` or None.
+    """
+    if not source:
+        return None
+    import glob
+    import json
+    import re
+
+    path = os.path.abspath(os.path.expanduser(str(source)))
+    if not os.path.isdir(path):
+        return None
+    for index_path in sorted(glob.glob(os.path.join(path, "*.index.json"))):
+        try:
+            with open(index_path, encoding="utf-8") as stream:
+                weight_map = json.load(stream).get("weight_map", {})
+        except (OSError, ValueError):
+            continue
+        if not isinstance(weight_map, dict):
+            continue
+        embed: List[tuple[int, str]] = []
+        head: List[tuple[int, str]] = []
+        for key in weight_map:
+            match = re.fullmatch(r"mtp\.(\d+)\.embed\.weight", key)
+            if match:
+                embed.append((int(match.group(1)), key))
+                continue
+            match = re.fullmatch(r"mtp\.(\d+)\.head\.weight", key)
+            if match:
+                head.append((int(match.group(1)), key))
+        if embed and head:
+            embed.sort()
+            head.sort()
+            return path, embed[0][1], head[-1][1], weight_map
+    return None
+
+
+def _load_draft_leaf_parts(
+    model_dir: str,
+    weight_map: dict,
+    embed_key: str,
+    head_key: str,
+    *,
+    config: Any,
+    device: str,
+    dtype: Any,
+    trust_remote_code: bool,
+) -> Any:
+    """Load QuaRot draft-owned embed/head into frozen modules.
+
+    ``TargetEmbeddingsAndHead.from_pretrained`` resolves index files by glob
+    order, which is ambiguous when a converted directory carries more than one
+    index.  Here the shard comes from the same weight_map that located the
+    draft leaves, so the tensor opened is the one that was checked.
+    """
+    import torch
+    from safetensors import safe_open
+
+    from specforge.modeling.target.target_utils import TargetEmbeddingsAndHead
+
+    if config is None:
+        from transformers import AutoConfig
+
+        config = AutoConfig.from_pretrained(
+            model_dir, trust_remote_code=trust_remote_code
+        )
+    parts = TargetEmbeddingsAndHead(config)
+    for key, target in (
+        (embed_key, parts.embed_tokens.weight),
+        (head_key, parts.lm_head.weight),
+    ):
+        with safe_open(
+            os.path.join(model_dir, weight_map[key]),
+            framework="pt",
+            device="cpu",
+        ) as handle:
+            value = handle.get_tensor(key)
+        if tuple(value.shape) != tuple(target.shape):
+            raise ValueError(
+                f"draft leaf {key} shape {tuple(value.shape)} does not match "
+                f"target shape {tuple(target.shape)}"
+            )
+        if not value.is_floating_point():
+            raise ValueError(
+                f"draft leaf {key} has non-floating dtype {value.dtype}; "
+                "quantized draft leaves are not supported"
+            )
+        with torch.no_grad():
+            target.copy_(value.to(target.dtype))
+    parts.to(device=device, dtype=dtype)
+    parts.eval()
+    parts.requires_grad_(False)
+    return parts
+
+
 def _build_dflash_family_model(
     cfg: Config,
     draft_model: Any,
@@ -434,17 +539,73 @@ def _build_dflash_family_model(
         trust_remote_code=cfg.model.trust_remote_code,
         config=target_config,
     )
+
+    # QuaRot checkpoints: the draft must use its own unrotated embed/head;
+    # the target head (rotated + norm-folded) is still needed for the teacher
+    # distribution. Draft leaves are looked up in the draft checkpoint first
+    # (they belong to the draft basis), then in the target checkpoint.
+    draft_leaves = None
+    draft_leaf_keys = None
+    draft_leaf_source = None
+    for source in (cfg.model.draft_checkpoint_path, cfg.model.target_model_path):
+        if not source:
+            continue
+        found = _draft_leaf_source(source)
+        if found is None:
+            continue
+        leaf_dir, embed_key, head_key, weight_map = found
+        try:
+            draft_leaves = _load_draft_leaf_parts(
+                leaf_dir,
+                weight_map,
+                embed_key,
+                head_key,
+                config=getattr(target_parts, "config", target_config),
+                device=_device().type,
+                dtype=_torch_dtype(cfg),
+                trust_remote_code=cfg.model.trust_remote_code,
+            )
+        except Exception as exc:
+            print(
+                f"[dflash] could not load draft leaves {(embed_key, head_key)} "
+                f"from {leaf_dir}: {type(exc).__name__}: {exc}; "
+                "falling back to target leaves",
+                flush=True,
+            )
+            continue
+        draft_leaf_keys = (embed_key, head_key)
+        draft_leaf_source = leaf_dir
+        break
+
+    if draft_leaves is not None:
+        # The target embedding is unused by draft training once the draft has
+        # its own embedding; release the duplicate copy early.
+        del target_parts.embed_tokens
+
     common = {
         "draft_model": draft_model,
         "target_lm_head": target_parts.lm_head,
-        "target_embed_tokens": target_parts.embed_tokens,
+        "target_embed_tokens": (
+            draft_leaves.embed_tokens
+            if draft_leaves is not None
+            else target_parts.embed_tokens
+        ),
         "mask_token_id": mask_token_id,
         "block_size": int(draft_model.block_size),
         "attention_backend": cfg.training.attention_backend,
         "num_anchors": cfg.training.num_anchors,
         "loss_decay_gamma": cfg.training.loss_decay_gamma,
     }
-    model = model_factory(common).to(device=_device(), dtype=_torch_dtype(cfg))
+    model = model_factory(common)
+    if draft_leaves is not None:
+        model.draft_lm_head = draft_leaves.lm_head
+        print(
+            f"[dflash] draft uses QuaRot pre-rotation leaves from "
+            f"{draft_leaf_source}: embed={draft_leaf_keys[0]} "
+            f"head={draft_leaf_keys[1]} (target head kept for teacher logits)",
+            flush=True,
+        )
+    model = model.to(device=_device(), dtype=_torch_dtype(cfg))
     return AlgorithmModelParts(
         model=model,
         capture_layers=list(draft_model.target_layer_ids),
