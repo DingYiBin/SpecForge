@@ -1203,6 +1203,10 @@ class DeepseekV4DSparkDraftModel(DeepseekV4PreTrainedModel):
             raise ValueError("DeepSeek-V4 DSpark mask token id is missing")
         self.projector_type = "dspark"
         self.context_window = int(config.sliding_window)
+        # vLLM DSpark draft attention applies the configured window to target
+        # context tokens [anchor - window, anchor - 1]; the parallel draft
+        # query block is additional. Keep the same count in training.
+        self.context_window_includes_query = False
         self.hc_pre_from_prev_sublayer = bool(
             getattr(config, "hc_pre_from_prev_sublayer", False)
         )

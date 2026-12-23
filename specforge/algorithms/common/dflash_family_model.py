@@ -53,6 +53,7 @@ def create_dflash_sdpa_mask(
     block_size,
     device,
     context_window=None,
+    context_window_includes_query: bool = True,
 ):
     B, N = anchor_positions.shape
     Q_LEN = N * block_size
@@ -71,9 +72,15 @@ def create_dflash_sdpa_mask(
 
     mask_context = (kv_indices < S) & (kv_indices < anchor_expanded)
     if context_window is not None:
-        # Match vLLM's sliding-window convention: the configured window
-        # includes the current query, leaving window - 1 historical tokens.
-        first_context = anchor_expanded - int(context_window) + 1
+        # context_window_includes_query=True follows the DFlash/GLM SWA
+        # convention where the window includes the current query, leaving
+        # window - 1 historical tokens. DeepSeek-V4/V4.1 DSpark draft attention
+        # defines its window over target-context tokens only (the draft query
+        # block is additional), so those models pass False and see the full
+        # window of historical context tokens.
+        first_context = anchor_expanded - int(context_window) + (
+            1 if context_window_includes_query else 0
+        )
         mask_context = mask_context & (kv_indices >= first_context)
 
     is_draft = kv_indices >= S
@@ -93,6 +100,7 @@ def create_dflash_block_mask(
     block_size: int,
     device: torch.device,
     context_window: Optional[int] = None,
+    context_window_includes_query: bool = True,
 ):
     """Construct Flex Attention BlockMask for DFlash training.
 
@@ -114,9 +122,9 @@ def create_dflash_block_mask(
         is_context = kv_idx < S
         mask_context = is_context & (kv_idx < anchor_pos)
         if context_window is not None:
-            # Match vLLM's sliding-window convention: the configured window
-            # includes the current query, leaving window - 1 historical tokens.
-            first_context = anchor_pos - int(context_window) + 1
+            first_context = anchor_pos - int(context_window) + (
+                1 if context_window_includes_query else 0
+            )
             mask_context = mask_context & (kv_idx >= first_context)
 
         is_draft = kv_idx >= S
@@ -318,6 +326,10 @@ class OnlineDFlashModel(nn.Module):
         draft_position_ids = self._create_position_ids(anchor_positions)
         full_position_ids = torch.cat([context_position_ids, draft_position_ids], dim=1)
 
+        context_window = getattr(self.draft_model, "context_window", None)
+        context_window_includes_query = getattr(
+            self.draft_model, "context_window_includes_query", True
+        )
         if self.attention_backend == "flex_attention":
             dflash_attn_mask = create_dflash_block_mask(
                 anchor_positions=anchor_positions,
@@ -325,7 +337,8 @@ class OnlineDFlashModel(nn.Module):
                 S=seq_len,
                 block_size=self.block_size,
                 device=device,
-                context_window=getattr(self.draft_model, "context_window", None),
+                context_window=context_window,
+                context_window_includes_query=context_window_includes_query,
             )
         else:
             dflash_attn_mask = create_dflash_sdpa_mask(
@@ -334,7 +347,8 @@ class OnlineDFlashModel(nn.Module):
                 S=seq_len,
                 block_size=self.block_size,
                 device=device,
-                context_window=getattr(self.draft_model, "context_window", None),
+                context_window=context_window,
+                context_window_includes_query=context_window_includes_query,
             )
 
         output_hidden = self.draft_model(

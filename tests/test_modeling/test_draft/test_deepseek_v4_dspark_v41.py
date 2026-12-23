@@ -378,6 +378,32 @@ class DeepseekV4DSparkV41Test(unittest.TestCase):
             )
         )
 
+    def test_dspark_context_window_sees_full_context(self):
+        from specforge.algorithms.common.dflash_family_model import (
+            create_dflash_sdpa_mask,
+        )
+
+        model = DeepseekV4DSparkDraftModel(_tiny_config(v41=True))
+        self.assertEqual(model.context_window, 8)
+        self.assertFalse(model.context_window_includes_query)
+
+        anchors = torch.tensor([[12]])
+        keep = torch.ones(1, 1, dtype=torch.bool)
+        mask = create_dflash_sdpa_mask(
+            anchors,
+            keep,
+            S=16,
+            block_size=2,
+            device=anchors.device,
+            context_window=model.context_window,
+            context_window_includes_query=model.context_window_includes_query,
+        )
+        # V4/V4.1 DSpark draft attention gives the draft a full window of
+        # target-context tokens: positions [12-8, 11] = [4, 11].
+        self.assertTrue(bool(mask[0, 0, 0, 4]))
+        self.assertFalse(bool(mask[0, 0, 0, 3]))
+        self.assertFalse(bool(mask[0, 0, 0, 12]))
+
     def test_checked_in_v41_config_matches_checkpoint_layout(self):
         repo_root = Path(__file__).resolve().parents[3]
         config = AutoDraftModelConfig.from_file(

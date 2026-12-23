@@ -242,6 +242,9 @@ class Glm52DSparkDraftModel(GlmMoeDsaPreTrainedModel):
 
         self.projector_type = "dspark"
         self.context_window = int(config.sliding_window)
+        # GLM-5.2's fixed SWA window includes the current query (window - 1
+        # historical context tokens).
+        self.context_window_includes_query = True
         num_stages = int(
             method_config.get(
                 "num_layers",
