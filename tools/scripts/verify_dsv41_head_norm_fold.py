@@ -42,6 +42,7 @@ import argparse
 import json
 import math
 import os
+import re
 from collections import defaultdict
 
 import torch
@@ -61,6 +62,7 @@ def _parse_args() -> argparse.Namespace:
         help="lm_head rows read per chunk (keeps peak memory bounded)",
     )
     parser.add_argument("--head-key", default="head.weight")
+    parser.add_argument("--embed-key", default="embed.weight")
     parser.add_argument("--norm-key", default="norm.weight")
     parser.add_argument("--draft-norm-key", default="mtp.2.norm.weight")
     parser.add_argument(
@@ -135,6 +137,46 @@ def _slice_meta(model_dir: str, weight_map: dict, key: str):
         # safetensors tag like "F32").
         dtype = sl[0:1].dtype
         return dtype, shape
+
+
+def _read_rows(
+    model_dir: str,
+    weight_map: dict,
+    key: str,
+    start: int,
+    stop: int,
+) -> torch.Tensor:
+    """Read a [rows, cols] float32 row slice of a 2-D tensor."""
+    shard = weight_map.get(key)
+    if shard is None:
+        raise KeyError(f"{key!r} is not in {model_dir}/{INDEX_FILE}")
+    path = os.path.join(model_dir, shard)
+    with safe_open(path, framework="pt", device="cpu") as handle:
+        try:
+            sl = handle.get_slice(key)
+            rows = int(sl.get_shape()[0])
+            stop = min(stop, rows)
+            return sl[start:stop].float()
+        except (AttributeError, TypeError):
+            tensor = handle.get_tensor(key)
+            return tensor[start:stop].float()
+
+
+def _draft_leaf_keys(weight_map: dict) -> tuple[list[str], list[str]]:
+    """``mtp.<first>.embed.weight`` / ``mtp.<last>.head.weight`` of a QuaRot export."""
+    embed = []
+    head = []
+    for key in weight_map:
+        match = re.fullmatch(r"mtp\.(\d+)\.embed\.weight", key)
+        if match:
+            embed.append((int(match.group(1)), key))
+            continue
+        match = re.fullmatch(r"mtp\.(\d+)\.head\.weight", key)
+        if match:
+            head.append((int(match.group(1)), key))
+    embed.sort()
+    head.sort()
+    return [key for _, key in embed], [key for _, key in head]
 
 
 def _describe(name: str, tensor: torch.Tensor) -> str:
@@ -326,6 +368,138 @@ def main() -> int:
     if not common:
         print("  no common norm keys found")
 
+    # ---- 3b. QuaRot draft leaves + rotation check --------------------
+    print("\n[3b] QuaRot draft leaves (pre-rotation embed/head)")
+    orig_leaf_embed, orig_leaf_head = _draft_leaf_keys(wm_orig)
+    conv_leaf_embed, conv_leaf_head = _draft_leaf_keys(wm_conv)
+    print(
+        f"  original  mtp.* embed/head leaves: "
+        f"{orig_leaf_embed} {orig_leaf_head}"
+    )
+    print(
+        f"  converted mtp.* embed/head leaves: "
+        f"{conv_leaf_embed} {conv_leaf_head}"
+    )
+    sample_rows = min(512, rows_total)
+    draft_leaf_head_matches = False
+    draft_leaf_embed_matches = False
+
+    if conv_leaf_head:
+        leaf_key = conv_leaf_head[-1]
+        orig_meta = _slice_meta(original_dir, wm_orig, args.head_key)
+        leaf_meta = _slice_meta(converted_dir, wm_conv, leaf_key)
+        if orig_meta[1] == leaf_meta[1]:
+            leaf = _read_rows(
+                converted_dir, wm_conv, leaf_key, 0, sample_rows
+            )
+            orig_head = _read_rows(
+                original_dir, wm_orig, args.head_key, 0, sample_rows
+            )
+            diff = (leaf - orig_head).abs()
+            rel = float(
+                diff.norm() / orig_head.norm().clamp_min(1e-30)
+            )
+            max_abs = float(diff.max())
+            draft_leaf_head_matches = rel < 1e-4
+            print(
+                f"  {leaf_key} vs original {args.head_key} "
+                f"(first {sample_rows} rows): max_abs={max_abs:.4g} "
+                f"rel_norm={rel:.4g} matches={draft_leaf_head_matches}"
+            )
+        else:
+            print(f"  {leaf_key} shape {leaf_meta[1]} != {args.head_key} shape {orig_meta[1]}")
+
+    if conv_leaf_embed:
+        leaf_key = conv_leaf_embed[0]
+        orig_meta = _slice_meta(original_dir, wm_orig, args.embed_key)
+        leaf_meta = _slice_meta(converted_dir, wm_conv, leaf_key)
+        if orig_meta[1] == leaf_meta[1]:
+            leaf = _read_rows(
+                converted_dir, wm_conv, leaf_key, 0, sample_rows
+            )
+            orig_embed = _read_rows(
+                original_dir, wm_orig, args.embed_key, 0, sample_rows
+            )
+            diff = (leaf - orig_embed).abs()
+            rel = float(
+                diff.norm() / orig_embed.norm().clamp_min(1e-30)
+            )
+            max_abs = float(diff.max())
+            draft_leaf_embed_matches = rel < 1e-4
+            print(
+                f"  {leaf_key} vs original {args.embed_key} "
+                f"(first {sample_rows} rows): max_abs={max_abs:.4g} "
+                f"rel_norm={rel:.4g} matches={draft_leaf_embed_matches}"
+            )
+        else:
+            print(f"  {leaf_key} shape {leaf_meta[1]} != {args.embed_key} shape {orig_meta[1]}")
+
+    if args.embed_key in wm_orig and args.embed_key in wm_conv:
+        conv_embed = _read_rows(
+            converted_dir, wm_conv, args.embed_key, 0, sample_rows
+        )
+        orig_embed = _read_rows(
+            original_dir, wm_orig, args.embed_key, 0, sample_rows
+        )
+        diff = (conv_embed - orig_embed).abs()
+        rel = float(diff.norm() / orig_embed.norm().clamp_min(1e-30))
+        ratio = conv_embed.norm(dim=1) / orig_embed.norm(dim=1).clamp_min(1e-30)
+        print(
+            f"  converted target {args.embed_key} vs original "
+            f"(first {sample_rows} rows): max_abs={float(diff.max()):.4g} "
+            f"rel_norm={rel:.4g} row_norm_ratio mean/std="
+            f"{float(ratio.mean()):.5g}/{float(ratio.std(unbiased=False)):.3g}"
+        )
+
+    rotation_verified = None
+    rotation_path = os.path.join(converted_dir, "optional", "quarot.safetensors")
+    if os.path.isfile(rotation_path) and conv_leaf_head:
+        try:
+            with safe_open(rotation_path, framework="pt", device="cpu") as handle:
+                if "global_rotation" not in handle.keys():
+                    rotation = None
+                else:
+                    rotation = handle.get_tensor("global_rotation").float()
+        except Exception as exc:  # pragma: no cover - diagnostic only
+            print(f"  could not read {rotation_path}: {exc}")
+            rotation = None
+        if rotation is not None:
+            if tuple(rotation.shape) == (32, 32) and width % 32 == 0:
+                rotation = torch.block_diag(*([rotation] * (width // 32)))
+            if tuple(rotation.shape) == (width, width):
+                n = min(256, rows_total)
+                ho = _read_rows(
+                    original_dir, wm_orig, args.head_key, 0, n
+                )
+                hc = _read_rows(
+                    converted_dir, wm_conv, args.head_key, 0, n
+                )
+                folded = ho * g.float().unsqueeze(0)
+                rel_r = float(
+                    (folded @ rotation - hc).norm()
+                    / hc.norm().clamp_min(1e-30)
+                )
+                rel_rt = float(
+                    (folded @ rotation.T - hc).norm()
+                    / hc.norm().clamp_min(1e-30)
+                )
+                rotation_verified = min(rel_r, rel_rt) < 0.02
+                print(
+                    f"  QuaRot rotation check ({n} sampled rows): "
+                    f"rel_err(head_conv vs (head_orig*norm)@R)={rel_r:.4g}, "
+                    f"with R^T={rel_rt:.4g} verified={rotation_verified}"
+                )
+            else:
+                print(
+                    f"  optional/quarot global_rotation has unexpected shape "
+                    f"{tuple(rotation.shape)}"
+                )
+    else:
+        print(
+            f"  {rotation_path} not found (or no draft head leaf); "
+            "rotation check skipped"
+        )
+
     # ---- 4. draft final norm -----------------------------------------
     print(f"\n[4] draft final RMSNorm ({args.draft_norm_key})")
     dn_orig = _load_tensor(original_dir, wm_orig, args.draft_norm_key)
@@ -432,6 +606,16 @@ def main() -> int:
     print(f"  converted target final norm is all ones: {conv_norm_is_one}")
     print(f"  draft mtp.2.norm.weight unchanged: {draft_norm_unchanged}")
     print(f"  draft base logits shrank: {shrunk}")
+    print(f"  QuaRot rotation relation holds: {rotation_verified}")
+    print(f"  draft head leaf matches original head: {draft_leaf_head_matches}")
+    print(f"  draft embed leaf matches original embed: {draft_leaf_embed_matches}")
+    quarot_explained = (
+        conv_norm_is_one
+        and draft_norm_unchanged
+        and draft_leaf_head_matches
+        and draft_leaf_embed_matches
+        and rotation_verified is not False
+    )
     if confirmed:
         print(
             "  CONFIRMED: the w4a8 conversion folded the target final RMSNorm "
@@ -455,6 +639,27 @@ def main() -> int:
         print(
             f"  Predicted base-logit RMS after the fix: "
             f"{predicted_fixed:.6g} (original: {sigma_base_orig:.6g})."
+        )
+    elif quarot_explained:
+        print(
+            "  EXPLAINED BY QUAROT EXPORT: the converted target head is the "
+            "original head * final-norm weight, right-multiplied by the QuaRot "
+            "rotation, which mixes columns (hence the failed per-column fit). "
+            "The draft blocks and their final norm stay in the original basis, "
+            "and the export carries unrotated draft leaves "
+            f"({conv_leaf_embed[0] if conv_leaf_embed else '?'} / "
+            f"{conv_leaf_head[-1] if conv_leaf_head else '?'}). SpecForge "
+            "currently feeds the draft the rotated/folded target embed.weight "
+            "and head.weight, so draft base logits are in the wrong basis; "
+            "they are not merely scaled. The teacher path is unaffected "
+            "because target_last_hidden_states are in the rotated basis and "
+            "pair with the target head."
+        )
+        print(
+            "  Fix: use the draft leaves for draft embeddings/base logits "
+            "(mtp.0.embed.weight and mtp.<last>.head.weight) and keep target "
+            "head.weight for the teacher distribution; do not rescale "
+            "mtp.2.norm.weight."
         )
     else:
         print(
