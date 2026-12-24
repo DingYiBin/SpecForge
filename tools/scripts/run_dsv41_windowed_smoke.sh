@@ -10,7 +10,8 @@
 #   MODEL_PATH, TARGET_MODEL_PATH, DRAFT_CHECKPOINT_PATH
 #   TRAIN_BIN, CAPTURE_URL, MASTER_ADDR, MASTER_RPC_PORT, MASTER_METADATA_PORT
 #   NPROC_PER_NODE, ASCEND_RT_VISIBLE_DEVICES, HCCL_SOCKET_IFNAME
-#   OUTPUT_DIR, RUN_ID, SPILL_ROOT, SMOKE_STEPS, SAVE_INTERVAL, SPECFORGE_BIN
+#   OUTPUT_DIR, RUN_ID, SPILL_ROOT, SMOKE_STEPS, SAVE_INTERVAL, MAX_CHECKPOINTS,
+#   SPECFORGE_BIN
 #   DSPARK_CE_LOSS_ALPHA, DSPARK_L1_LOSS_ALPHA,
 #   DSPARK_CONFIDENCE_HEAD_ALPHA, DSPARK_OPD_LOSS_ALPHA
 set -euo pipefail
@@ -65,6 +66,8 @@ OUTPUT_DIR="${OUTPUT_DIR:-/share/d00646319/dsv41-windowed/run-smoke-${RUN_STAMP}
 # well if you want to consume more than one epoch.
 SMOKE_STEPS="${SMOKE_STEPS:-2}"
 SAVE_INTERVAL="${SAVE_INTERVAL:-$SMOKE_STEPS}"
+# Keep only the newest N step checkpoints (0 = keep all).
+MAX_CHECKPOINTS="${MAX_CHECKPOINTS:-2}"
 
 # The capture features are teacher-forced target prefill states, not target-
 # model rollouts. Use pure distribution L1 by default; the checked-in recipe's
@@ -114,6 +117,7 @@ DS4.1 DSpark windowed smoke
   DP processes        : $NPROC_PER_NODE
   smoke optimizer steps: $SMOKE_STEPS
   save interval       : $SAVE_INTERVAL
+  max checkpoints     : $MAX_CHECKPOINTS
   loss (CE/L1/conf/OPD): $DSPARK_CE_LOSS_ALPHA / $DSPARK_L1_LOSS_ALPHA / $DSPARK_CONFIDENCE_HEAD_ALPHA / $DSPARK_OPD_LOSS_ALPHA
   run id              : $RUN_ID
   output dir          : $OUTPUT_DIR
@@ -143,6 +147,7 @@ CMD=(
     "training.max_steps=$SMOKE_STEPS"
     "training.total_steps=$SMOKE_STEPS"
     "training.save_interval=$SAVE_INTERVAL"
+    "training.max_checkpoints=$MAX_CHECKPOINTS"
     "training.log_interval=1"
 )
 
