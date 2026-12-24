@@ -8,8 +8,11 @@ That makes replacing the draft after training awkward.  This script writes a
 new model directory where:
 
 * every non-``mtp.`` tensor stays in its original shard name (shards that
-  contained draft tensors are rewritten without them);
-* every ``mtp.`` tensor lives in dedicated ``mtp-*.safetensors`` shard(s);
+  contained trainable draft tensors are rewritten without them);
+* every ``mtp.`` tensor that SpecForge produces lives in one dedicated
+  ``mtp.safetensors`` file, so replacing the trained draft later is a
+  one-file copy.  The five base-only ``mtp.*`` keys (draft embed/head leaves
+  and ``ffn.gate.bias_vl``) stay with the base model;
 * the weight index is rewritten and written under both the standard
   ``model.safetensors.index.json`` name and the source quant index name;
 * all non-weight files (config, tokenizer, ``quant_model_description.json``,
@@ -56,6 +59,18 @@ INDEX_NAMES = (
 DEFAULT_PREFIX = "mtp."
 WEIGHT_SUFFIXES = {".safetensors", ".bin", ".pt", ".pth"}
 _REAP_GROUP = re.compile(r"\.expert_groups\.(\d+)\.experts\.(\d+)\.")
+_LEAF_KEY = re.compile(r"^mtp\.\d+\.(?:embed|head)\.weight$")
+_BIAS_VL_KEY = re.compile(r"^mtp\.\d+\.ffn\.gate\.bias_vl$")
+
+
+def _base_only_mtp_key(key: str) -> bool:
+    """True for mtp keys that training does not own.
+
+    SpecForge's DeepseekV4DSparkDraftModel state has no embed/head leaves and
+    ignores the V4.1 ``ffn.gate.bias_vl`` parameter, so its checkpoints carry
+    1221 of the base export's 1226 mtp keys.
+    """
+    return bool(_LEAF_KEY.match(key) or _BIAS_VL_KEY.match(key))
 
 
 def _parse_size(text: str) -> int:
@@ -267,6 +282,8 @@ def repack(
     index_name: Optional[str],
     prefix: str,
     max_mtp_shard_bytes: int,
+    mtp_file_name: str,
+    mtp_file_mode: str,
     link_mode: str,
     trained_checkpoint: Optional[str],
     overwrite: bool,
@@ -293,6 +310,13 @@ def repack(
     if not mtp_keys:
         raise ValueError(f"index contains no {prefix!r} tensors: {index_path}")
     base_keys = set(source_weight_map) - mtp_keys
+    move_keys = (
+        set(mtp_keys)
+        if mtp_file_mode == "all"
+        else {key for key in mtp_keys if not _base_only_mtp_key(key)}
+    )
+    if not move_keys:
+        raise ValueError("no trainable mtp keys selected for the draft file")
 
     # Make sure every shard referenced by the index is actually present before
     # touching the output directory.
@@ -319,9 +343,17 @@ def repack(
                 "trained checkpoint has mtp keys absent from the base index: "
                 + ", ".join(unknown[:20])
             )
+        extra = sorted(set(trained) - move_keys)
+        if extra:
+            print(
+                f"note: {len(extra)} trained mtp key(s) were classified as "
+                f"base-only; moving them into the draft file as well: "
+                f"{extra[:5]}"
+            )
+            move_keys.update(extra)
         print(
             f"trained mtp tensors: {len(trained)} "
-            f"(base keeps {len(mtp_keys) - len(trained)} untouched)"
+            f"(base keeps {len(mtp_keys) - len(move_keys)} untouched)"
         )
 
     keys_by_shard: Dict[str, Set[str]] = defaultdict(set)
@@ -331,7 +363,7 @@ def repack(
     affected = {
         shard
         for key, shard in source_weight_map.items()
-        if key in mtp_keys
+        if key in move_keys
     }
     handled: Set[str] = set()
     mtp_shard_map: Dict[str, str] = {}
@@ -345,7 +377,10 @@ def repack(
         if not mtp_tensors:
             return
         mtp_shard_index += 1
-        name = f"mtp-{mtp_shard_index:05d}.safetensors"
+        if max_mtp_shard_bytes <= 0:
+            name = mtp_file_name
+        else:
+            name = f"mtp-{mtp_shard_index:05d}.safetensors"
         save_file(
             mtp_tensors,
             str(target / name),
@@ -379,7 +414,7 @@ def repack(
         base_tensors = {
             key: value
             for key, value in tensors.items()
-            if not key.startswith(prefix)
+            if key not in move_keys
         }
         if base_tensors:
             out_path = target / shard
@@ -387,7 +422,7 @@ def repack(
             save_file(base_tensors, str(out_path), metadata={"format": "pt"})
         handled.add(shard)
 
-        for key in sorted(key for key in tensors if key.startswith(prefix)):
+        for key in sorted(key for key in tensors if key in move_keys):
             original = tensors.pop(key)
             replacement = trained.get(key)
             if replacement is not None:
@@ -406,7 +441,11 @@ def repack(
             else:
                 value = original
             size = value.numel() * value.element_size()
-            if mtp_tensors and mtp_bytes + size > max_mtp_shard_bytes:
+            if (
+                max_mtp_shard_bytes > 0
+                and mtp_tensors
+                and mtp_bytes + size > max_mtp_shard_bytes
+            ):
                 flush_mtp()
             mtp_tensors[key] = value
             mtp_bytes += size
@@ -415,14 +454,14 @@ def repack(
         del base_tensors
 
     flush_mtp()
-    if total_mtp_tensors != len(mtp_keys):
+    if total_mtp_tensors != len(move_keys):
         raise RuntimeError(
-            f"internal error: wrote {total_mtp_tensors} mtp tensors, "
-            f"index listed {len(mtp_keys)}"
+            f"internal error: wrote {total_mtp_tensors} trainable mtp tensors, "
+            f"expected {len(move_keys)}"
         )
 
     new_weight_map = {
-        key: mtp_shard_map[key] if key in mtp_keys else source_weight_map[key]
+        key: mtp_shard_map[key] if key in move_keys else source_weight_map[key]
         for key in source_weight_map
     }
 
@@ -445,7 +484,8 @@ def repack(
     print(f"output model : {target}")
     print(f"source index : {index_path.name}")
     print(f"mtp tensors  : {len(mtp_keys)}")
-    print(f"mtp shards   : {mtp_shard_index}")
+    print(f"draft-file keys: {len(move_keys)}")
+    print(f"draft files  : {mtp_shard_index}")
     print(f"rewritten shards: {len(affected)}")
     print("indexes      : " + ", ".join(sorted(set(INDEX_NAMES) | source_index_names)))
 
@@ -463,9 +503,23 @@ def main(argv=None) -> int:
     parser.add_argument("--mtp-prefix", default=DEFAULT_PREFIX)
     parser.add_argument(
         "--max-mtp-shard-size",
-        default="4GB",
+        default="0",
         type=_parse_size,
-        help="maximum size of each dedicated mtp shard (default 4GB)",
+        help="maximum size of each dedicated mtp shard; 0 (default) writes "
+        "all trainable mtp tensors to one --mtp-file-name file",
+    )
+    parser.add_argument(
+        "--mtp-file-name",
+        default="mtp.safetensors",
+        help="filename for the single trainable-draft file (default: mtp.safetensors)",
+    )
+    parser.add_argument(
+        "--mtp-file-mode",
+        choices=("trainable", "all"),
+        default="trainable",
+        help="trainable (default) writes only the 1221 mtp keys SpecForge "
+        "checkpoints produce; all also moves the base-only draft leaves and "
+        "bias_vl keys into the same file",
     )
     parser.add_argument(
         "--link-mode",
@@ -488,6 +542,8 @@ def main(argv=None) -> int:
         index_name=args.index_name,
         prefix=args.mtp_prefix,
         max_mtp_shard_bytes=args.max_mtp_shard_size,
+        mtp_file_name=args.mtp_file_name,
+        mtp_file_mode=args.mtp_file_mode,
         link_mode=args.link_mode,
         trained_checkpoint=args.trained_checkpoint,
         overwrite=args.overwrite,

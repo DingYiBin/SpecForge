@@ -88,13 +88,25 @@ class RepackDraftWeightsTest(unittest.TestCase):
             )
             for shard in split.glob("quant_model_weights-*.safetensors"):
                 with safe_open(str(shard), framework="pt") as handle:
-                    self.assertFalse(
-                        any(key.startswith("mtp.") for key in handle.keys())
+                    mtp_keys = [
+                        key for key in handle.keys() if key.startswith("mtp.")
+                    ]
+                self.assertFalse(
+                    any(
+                        key not in {
+                            "mtp.0.embed.weight",
+                            "mtp.2.head.weight",
+                        }
+                        for key in mtp_keys
                     )
-            draft = {}
-            for shard in split.glob("mtp-*.safetensors"):
-                draft.update(load_file(str(shard)))
-            self.assertEqual(len(draft), 7)
+                )
+            draft_file = split / "mtp.safetensors"
+            self.assertTrue(draft_file.is_file())
+            self.assertEqual(list(split.glob("mtp-*.safetensors")), [])
+            draft = load_file(str(draft_file))
+            self.assertEqual(len(draft), 5)
+            self.assertNotIn("mtp.0.embed.weight", draft)
+            self.assertNotIn("mtp.2.head.weight", draft)
             self.assertTrue(
                 torch.equal(
                     draft["mtp.0.attn.wq_a.weight"],
@@ -123,21 +135,26 @@ class RepackDraftWeightsTest(unittest.TestCase):
                 "--link-mode", "copy",
                 "--trained-checkpoint", str(checkpoint),
             )
-            draft = {}
-            for shard in final.glob("mtp-*.safetensors"):
-                draft.update(load_file(str(shard)))
+            final_draft = load_file(str(final / "mtp.safetensors"))
+            self.assertEqual(len(final_draft), 5)
             self.assertTrue(
-                torch.equal(draft["mtp.0.ffn.experts.0.w1.weight"], torch.ones(2, 2) * 8)
+                torch.equal(final_draft["mtp.0.ffn.experts.0.w1.weight"], torch.ones(2, 2) * 8)
             )
             self.assertTrue(
-                torch.equal(draft["mtp.2.markov_head.embed.weight"], torch.ones(2, 2) * 10)
+                torch.equal(final_draft["mtp.2.markov_head.embed.weight"], torch.ones(2, 2) * 10)
             )
             self.assertTrue(
-                torch.equal(draft["mtp.2.markov_head.head.weight"], torch.ones(2, 2) * 11)
+                torch.equal(final_draft["mtp.2.markov_head.head.weight"], torch.ones(2, 2) * 11)
             )
-            # Non-trained draft leaves survive the replacement.
-            self.assertIn("mtp.0.embed.weight", draft)
-            self.assertIn("mtp.2.head.weight", draft)
+            # Base-only draft leaves survive in the base shards.
+            base_draft = {}
+            for shard in final.glob("quant_model_weights-*.safetensors"):
+                with safe_open(str(shard), framework="pt") as handle:
+                    for key in handle.keys():
+                        if key.startswith("mtp."):
+                            base_draft[key] = handle.get_tensor(key)
+            self.assertIn("mtp.0.embed.weight", base_draft)
+            self.assertIn("mtp.2.head.weight", base_draft)
 
 
 if __name__ == "__main__":

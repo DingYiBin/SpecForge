@@ -281,12 +281,21 @@ python tools/scripts/repack_dsv41_draft_weights.py \
   --output-dir /path/to/DeepSeek-V4.1-Flash-1214-w4a8-split
 ```
 
-The output directory has every `mtp.*` tensor in dedicated
-`mtp-*.safetensors` shards, target shards rewritten without `mtp.*` keys, and
-both `model.safetensors.index.json` and
-`quant_model_weights.safetensors.index.json` updated. Untouched shards are
+The output directory has the trainable draft weights in one
+`mtp.safetensors` file: the 1221 `mtp.*` keys a SpecForge checkpoint produces
+(the base's `mtp.0.embed.weight`, `mtp.2.head.weight`, and three
+`ffn.gate.bias_vl` keys are not trained and stay with the base shards). Target
+shards that mixed in trainable `mtp.*` keys are rewritten without those keys,
+and both `model.safetensors.index.json` and
+`quant_model_weights.safetensors.index.json` are updated. Untouched shards are
 hardlinked (or symlinked across filesystems) by default; pass
 `--link-mode copy` for a self-contained directory.
+
+To put literally every `mtp.*` key (all 1226) in the single file instead, pass
+`--mtp-file-mode all`; the replacement file must then also carry the five
+base-only keys and bias_vl entries. To split the file instead of using one
+large file (it holds all trainable draft tensors), pass a nonzero
+`--max-mtp-shard-size`, e.g. `--max-mtp-shard-size 4GB`.
 
 After training, write the checkpoint's draft tensors into those dedicated
 shards while carrying the base model forward:
@@ -301,4 +310,15 @@ python tools/scripts/repack_dsv41_draft_weights.py \
 The script flattens the training `expert_groups.<g>.experts.<e>` keys and maps
 `markov_head.markov_w1/w2` to the base checkpoint's spelling. Draft leaves that
 the training checkpoint does not own (`mtp.0.embed.weight`,
-`mtp.2.head.weight`) stay from the base export.
+`mtp.2.head.weight`) stay from the base export. Since the output model's index
+already points the trainable keys at `mtp.safetensors`, replacing the draft
+later is just copying that one file, for example:
+
+```bash
+python tools/scripts/repack_dsv41_draft_weights.py \
+  --model-dir /path/to/DeepSeek-V4.1-Flash-1214-w4a8-split \
+  --output-dir /tmp/dsv41-draft-export \
+  --trained-checkpoint /path/to/new/training_state.pt
+cp /tmp/dsv41-draft-export/mtp.safetensors \
+   /path/to/DeepSeek-V4.1-Flash-1214-w4a8-split/mtp.safetensors
+```
