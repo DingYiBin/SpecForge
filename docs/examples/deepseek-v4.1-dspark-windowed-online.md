@@ -267,3 +267,38 @@ A 28.8k-token parent must fit in one prefill on the capture server. If the
 first request fails with a status error mentioning chunked prefill, prefix
 cache, or bounded replay, re-check the vLLM-xyserve capture deployment flags;
 SpecForge rejects a captured sequence whose length differs from the parent.
+## Separate draft shards for weight replacement
+
+Some quantized exports (for example the `w4a8` build) scatter the `mtp.*`
+draft tensors across many `quant_model_weights-*.safetensors` shards mixed
+with target layers, and name the index
+`quant_model_weights.safetensors.index.json`. To make the draft replaceable,
+repack the original export once:
+
+```bash
+python tools/scripts/repack_dsv41_draft_weights.py \
+  --model-dir /path/to/DeepSeek-V4.1-Flash-1214-w4a8-wo_b_w8 \
+  --output-dir /path/to/DeepSeek-V4.1-Flash-1214-w4a8-split
+```
+
+The output directory has every `mtp.*` tensor in dedicated
+`mtp-*.safetensors` shards, target shards rewritten without `mtp.*` keys, and
+both `model.safetensors.index.json` and
+`quant_model_weights.safetensors.index.json` updated. Untouched shards are
+hardlinked (or symlinked across filesystems) by default; pass
+`--link-mode copy` for a self-contained directory.
+
+After training, write the checkpoint's draft tensors into those dedicated
+shards while carrying the base model forward:
+
+```bash
+python tools/scripts/repack_dsv41_draft_weights.py \
+  --model-dir /path/to/DeepSeek-V4.1-Flash-1214-w4a8-split \
+  --output-dir /path/to/DeepSeek-V4.1-Flash-1214-w4a8-trained \
+  --trained-checkpoint /share/.../run-smoke-.../dsv4.1-windowed-smoke-...-latest
+```
+
+The script flattens the training `expert_groups.<g>.experts.<e>` keys and maps
+`markov_head.markov_w1/w2` to the base checkpoint's spelling. Draft leaves that
+the training checkpoint does not own (`mtp.0.embed.weight`,
+`mtp.2.head.weight`) stay from the base export.
