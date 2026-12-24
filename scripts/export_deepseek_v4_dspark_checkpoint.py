@@ -35,7 +35,10 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 from tqdm import tqdm
 
-from specforge.export.checkpoint_io import resolve_training_state
+from specforge.export.checkpoint_io import (
+    infer_moe_train_group_size,
+    resolve_training_state,
+)
 
 
 INDEX_FILE = "model.safetensors.index.json"
@@ -139,6 +142,13 @@ def _load_trained_mtp_tensors(
         tensors[key] = tensor
     if not tensors:
         raise ValueError(f"checkpoint contains no mtp.* tensor: {checkpoint_path}")
+    group_size = infer_moe_train_group_size(draft_state)
+    if group_size is not None:
+        from specforge.modeling.draft.deepseek_v4_dspark import (
+            remap_checkpoint_keys_for_hf_export,
+        )
+
+        tensors = remap_checkpoint_keys_for_hf_export(tensors, group_size)
     return tensors
 
 

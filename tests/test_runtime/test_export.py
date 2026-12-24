@@ -19,6 +19,35 @@ import torch
 CUDA = torch.cuda.is_available()
 
 
+class TestGroupedExpertExport(unittest.TestCase):
+    def test_infer_moe_train_group_size_from_checkpoint(self):
+        from specforge.export.checkpoint_io import infer_moe_train_group_size
+
+        state = {
+            f"mtp.0.ffn.expert_groups.{group}.experts.{local}.w1.weight": 1
+            for group in range(8)
+            for local in range(16)
+        }
+        self.assertEqual(infer_moe_train_group_size(state), 16)
+        self.assertIsNone(
+            infer_moe_train_group_size({"mtp.0.main_proj.weight": 1})
+        )
+
+    def test_grouped_expert_keys_flatten_to_hf_layout(self):
+        from specforge.modeling.draft.deepseek_v4_dspark import (
+            remap_checkpoint_keys_for_hf_export,
+        )
+
+        state = {
+            f"mtp.0.ffn.expert_groups.7.experts.15.w1.weight": 1,
+        }
+        exported = remap_checkpoint_keys_for_hf_export(state, 16)
+        self.assertEqual(
+            exported,
+            {"mtp.0.ffn.experts.127.w1.weight": 1},
+        )
+
+
 class TestLegacyVocabMappingCompatibility(unittest.TestCase):
     def setUp(self):
         from specforge.modeling.auto import AutoDraftModel, AutoDraftModelConfig

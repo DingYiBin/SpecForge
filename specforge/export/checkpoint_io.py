@@ -71,6 +71,30 @@ def resolve_training_state(checkpoint_path: str) -> Dict[str, Any]:
     )
 
 
+def infer_moe_train_group_size(draft_state_dict: Dict[str, Any]) -> Optional[int]:
+    """Infer ``moe_train_group_size`` from grouped expert checkpoint keys.
+
+    DeepSeek-V4/V4.1 DSpark training save uses ``expert_groups.<g>.experts.<e>``
+    while the upstream HF checkpoint uses flat ``experts.<i>`` keys.  The
+    group size is a training-time config override (the windowed recipe uses
+    16 while the checked-in draft config defaults to 32), so the export must
+    match the checkpoint rather than the config default.
+    """
+    pattern = re.compile(r"\.expert_groups\.(\d+)\.experts\.(\d+)\.")
+    groups: Dict[int, set[int]] = {}
+    for key in draft_state_dict:
+        if not isinstance(key, str):
+            continue
+        match = pattern.search(key)
+        if match:
+            groups.setdefault(int(match.group(1)), set()).add(
+                int(match.group(2))
+            )
+    if not groups:
+        return None
+    return max(len(local_ids) for local_ids in groups.values())
+
+
 def materialize_draft(
     state: Dict[str, Any],
     draft_config_path: str,
@@ -88,6 +112,9 @@ def materialize_draft(
     from specforge.modeling.auto import AutoDraftModel, AutoDraftModelConfig
 
     draft_config = AutoDraftModelConfig.from_file(draft_config_path)
+    group_size = infer_moe_train_group_size(state["draft_state_dict"])
+    if group_size is not None and hasattr(draft_config, "moe_train_group_size"):
+        draft_config.moe_train_group_size = group_size
     model = AutoDraftModel.from_config(draft_config, torch_dtype=torch.bfloat16)
     missing, unexpected = model.load_state_dict(state["draft_state_dict"], strict=False)
     if unexpected:
@@ -111,4 +138,9 @@ def materialize_draft(
     return model
 
 
-__all__ = ["resolve_training_state", "materialize_draft", "STATE_FILE"]
+__all__ = [
+    "resolve_training_state",
+    "infer_moe_train_group_size",
+    "materialize_draft",
+    "STATE_FILE",
+]
