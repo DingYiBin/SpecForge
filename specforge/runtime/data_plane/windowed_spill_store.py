@@ -344,8 +344,8 @@ class WindowedFileSpillStore:
     def read_raw_bytes(self, key: str, *, size: int):
         return self._mooncake.read_raw_bytes(key, size=size)
 
-    def remove_raw_key(self, key: str) -> bool:
-        return self._mooncake.remove_raw_key(key)
+    def remove_raw_key(self, key: str, *, force: bool = False) -> bool:
+        return self._mooncake.remove_raw_key(key, force=force)
 
     def write_external_features(
         self,

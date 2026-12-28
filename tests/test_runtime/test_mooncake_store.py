@@ -63,7 +63,7 @@ class _FakeMooncakeStore:
         ctypes.memmove(ptr, data, n)  # DMA-equivalent write into dst
         return n
 
-    def remove(self, key):
+    def remove(self, key, force=False):
         self.remove_calls += 1
         if self.fail_remove:
             return -1
@@ -282,7 +282,7 @@ class TestMooncakeFeatureStore(unittest.TestCase):
                 self.lease_until[key] = clock() + lease_ttl
                 return super().is_exist(key)
 
-            def remove(self, key):
+            def remove(self, key, force=False):
                 self.remove_calls += 1
                 if clock() < self.lease_until.get(key, 0.0):
                     return -706

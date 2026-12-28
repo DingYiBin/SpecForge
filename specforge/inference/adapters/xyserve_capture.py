@@ -238,7 +238,11 @@ class XyServeServerCaptureAdapter:
 
     def _remove_status(self, status_key: str) -> None:
         try:
-            removed = self.store.remove_raw_key(status_key)
+            # Reading the status granted a Mooncake read lease. Force the
+            # delete: the payload is already consumed and this key has no
+            # other reader, so waiting out the 10s lease would leak one 4KB
+            # marker per parent forever.
+            removed = self.store.remove_raw_key(status_key, force=True)
         except Exception as exc:  # best-effort: status is small but hard-pinned
             logger.warning(
                 "vLLM-xyserve capture status removal failed for %s: %s",

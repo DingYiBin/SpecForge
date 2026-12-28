@@ -224,6 +224,49 @@ class XyServeCaptureTest(unittest.TestCase):
         self.assertNotIn(status_key, backend._d)
         store.release(handle)
 
+    def test_status_removal_bypasses_read_lease_with_force(self):
+        import time as _time
+
+        class _LeaseFake(_FakeMooncakeStore):
+            """A read grants a lease; only a forced remove succeeds."""
+
+            def __init__(self):
+                super().__init__()
+                self._lease_until = {}
+                self.force_removes = 0
+
+            def _grant(self, key):
+                self._lease_until[key] = _time.monotonic() + 60.0
+
+            def is_exist(self, key):
+                self._grant(key)
+                return super().is_exist(key)
+
+            def get_into(self, key, ptr, size):
+                self._grant(key)
+                return super().get_into(key, ptr, size)
+
+            def remove(self, key, force=False):
+                if not force and _time.monotonic() < self._lease_until.get(
+                    key, 0.0
+                ):
+                    return -706
+                if force:
+                    self.force_removes += 1
+                    self._lease_until.pop(key, None)
+                return super().remove(key, force=force)
+
+        backend = _LeaseFake()
+        store = MooncakeFeatureStore(store=backend, store_id="run0")
+        adapter = _adapter(backend, _XyServeStub(backend), store)
+
+        refs = adapter.produce_refs([_task(0)], capture=_capture())
+
+        self.assertIsInstance(refs[0], SampleRef)
+        status_key = f"{STATUS_KEY_PREFIX}/run0/run0:t0/g1"
+        self.assertNotIn(status_key, backend._d)
+        self.assertGreaterEqual(backend.force_removes, 1)
+
     def test_status_error_is_a_retryable_capture_failure(self):
         backend = _FakeMooncakeStore()
         store = MooncakeFeatureStore(store=backend, store_id="run0")

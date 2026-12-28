@@ -68,7 +68,7 @@ class _FakeMooncakeStore:
         ctypes.memmove(ptr, data, n)
         return n
 
-    def remove(self, key):
+    def remove(self, key, force=False):
         self._d.pop(key, None)
         return 0
 
@@ -734,7 +734,7 @@ class TestLoaderGcPump(unittest.TestCase):
                 self._lease_until[key] = _time.monotonic() + TTL
                 return super().is_exist(key)
 
-            def remove(self, key):
+            def remove(self, key, force=False):
                 if _time.monotonic() < self._lease_until.get(key, 0.0):
                     return -706
                 return super().remove(key)

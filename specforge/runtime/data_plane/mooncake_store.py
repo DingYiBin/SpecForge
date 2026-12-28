@@ -342,10 +342,19 @@ class MooncakeFeatureStore(FeatureStore):
                 f"mooncake get_into short read for {key}: got {rc} of {nb} bytes"
             )
 
-    def _store_remove(self, key: str) -> bool:
-        """Best-effort physical free. Returns True on confirmed removal."""
+    def _store_remove(self, key: str, *, force: bool = False) -> bool:
+        """Best-effort physical free. Returns True on confirmed removal.
+
+        ``force`` bypasses Mooncake's read-lease check. It is only for
+        external raw objects (capture status markers) whose payload the caller
+        has already consumed; tensor feature keys must keep the default lease
+        protection so a concurrent reader cannot be served freed memory.
+        """
         try:
-            rc = self._store.remove(key)
+            if force:
+                rc = self._store.remove(key, force=True)
+            else:
+                rc = self._store.remove(key)
         except Exception:  # pragma: no cover - transient RPC failure
             return False
         return rc is None or int(rc) == 0
@@ -368,11 +377,18 @@ class MooncakeFeatureStore(FeatureStore):
         self._store_get_tensor(key, out)
         return bytes(out.tolist())
 
-    def remove_raw_key(self, key: str) -> bool:
-        """Best-effort removal of an object outside the tensor-key layout."""
+    def remove_raw_key(self, key: str, *, force: bool = False) -> bool:
+        """Best-effort removal of an object outside the tensor-key layout.
+
+        Capture status keys are read via ``read_raw_bytes``, which grants a
+        Mooncake read lease; an immediate unforced remove fails with -706 for
+        the whole lease TTL (default 10s). Pass ``force=True`` after the
+        caller has consumed the fixed-size status payload to free the
+        marker immediately. The status object has no concurrent consumer.
+        """
         self.auth.check(self._credential)
         with self._lock:
-            return self._store_remove(key)
+            return self._store_remove(key, force=force)
 
     def write_external_features(
         self,
