@@ -11,7 +11,10 @@
 #   TRAIN_BIN, CAPTURE_URL, MASTER_ADDR, MASTER_RPC_PORT, MASTER_METADATA_PORT
 #   NPROC_PER_NODE, ASCEND_RT_VISIBLE_DEVICES, HCCL_SOCKET_IFNAME
 #   OUTPUT_DIR, RUN_ID, SPILL_ROOT, SMOKE_STEPS, SAVE_INTERVAL, MAX_CHECKPOINTS,
-#   SPECFORGE_BIN
+#   RESUME_FROM, SPECFORGE_BIN
+#   RESUME_FROM=<old checkpoint or ...-latest> resumes a windowed run from a
+#   checkpoint. The resumed attempt must use fresh OUTPUT_DIR/RUN_ID paths and
+#   the same dataset/geometry/seed; set SMOKE_STEPS to the original total_steps.
 #   DSPARK_CE_LOSS_ALPHA, DSPARK_L1_LOSS_ALPHA,
 #   DSPARK_CONFIDENCE_HEAD_ALPHA, DSPARK_OPD_LOSS_ALPHA
 set -euo pipefail
@@ -68,6 +71,7 @@ SMOKE_STEPS="${SMOKE_STEPS:-2}"
 SAVE_INTERVAL="${SAVE_INTERVAL:-$SMOKE_STEPS}"
 # Keep only the newest N step checkpoints (0 = keep all).
 MAX_CHECKPOINTS="${MAX_CHECKPOINTS:-2}"
+RESUME_FROM="${RESUME_FROM:-}"
 
 # The capture features are teacher-forced target prefill states, not target-
 # model rollouts. Use pure distribution L1 by default; the checked-in recipe's
@@ -81,11 +85,15 @@ if [[ ! -f "$CONFIG" ]]; then
     echo "ERROR: config not found: $CONFIG (run from the SpecForge repo)" >&2
     exit 1
 fi
+if [[ -n "$RESUME_FROM" && ! -e "$RESUME_FROM" ]]; then
+    echo "ERROR: resume checkpoint not found: $RESUME_FROM" >&2
+    exit 1
+fi
 if [[ ! -e "$TARGET_MODEL_PATH" ]]; then
     echo "ERROR: target model path not found: $TARGET_MODEL_PATH" >&2
     exit 1
 fi
-if [[ ! -e "$DRAFT_CHECKPOINT_PATH" ]]; then
+if [[ -z "$RESUME_FROM" && ! -e "$DRAFT_CHECKPOINT_PATH" ]]; then
     echo "ERROR: draft checkpoint path not found: $DRAFT_CHECKPOINT_PATH" >&2
     exit 1
 fi
@@ -103,9 +111,26 @@ if command -v ip >/dev/null 2>&1 && ! ip link show "$HCCL_SOCKET_IFNAME" >/dev/n
     exit 1
 fi
 
+if [[ -n "$RESUME_FROM" ]]; then
+    if compgen -G "$OUTPUT_DIR/control/refs.jsonl*" >/dev/null \
+        || compgen -G "$OUTPUT_DIR/consumer-state/consumer.sqlite*" >/dev/null; then
+        echo "ERROR: windowed resume needs a fresh attempt path: $OUTPUT_DIR" >&2
+        echo "Old control/consumer state exists; use a new OUTPUT_DIR (and RUN_ID), and point RESUME_FROM at the old checkpoint." >&2
+        exit 1
+    fi
+    mkdir -p "$OUTPUT_DIR"
+    RESUME_BASE_CONFIG="$CONFIG"
+    CONFIG="$OUTPUT_DIR/resume-config.yaml"
+    # training.resume_from and model.draft_checkpoint_path are mutually
+    # exclusive; clear the latter in a derived config for this attempt.
+    sed -E 's/^([[:space:]]*)draft_checkpoint_path:[[:space:]]*.*/\1draft_checkpoint_path: null/' \
+        "$RESUME_BASE_CONFIG" > "$CONFIG"
+fi
+
 cat <<EOF
 DS4.1 DSpark windowed smoke
   config              : $CONFIG
+  resume from         : ${RESUME_FROM:-<none>}
   target model        : $TARGET_MODEL_PATH
   draft checkpoint    : $DRAFT_CHECKPOINT_PATH
   token bin           : $TRAIN_BIN
@@ -128,7 +153,6 @@ CMD=(
     train
     --config "$CONFIG"
     "model.target_model_path=$TARGET_MODEL_PATH"
-    "model.draft_checkpoint_path=$DRAFT_CHECKPOINT_PATH"
     "model.served_model_name=$SERVED_MODEL_NAME"
     "data.parent_bin_path=$TRAIN_BIN"
     "deployment.trainer.nproc_per_node=$NPROC_PER_NODE"
@@ -150,6 +174,12 @@ CMD=(
     "training.max_checkpoints=$MAX_CHECKPOINTS"
     "training.log_interval=1"
 )
+
+if [[ -n "$RESUME_FROM" ]]; then
+    CMD+=("training.resume_from=$RESUME_FROM")
+else
+    CMD+=("model.draft_checkpoint_path=$DRAFT_CHECKPOINT_PATH")
+fi
 
 if [[ "${DRY_RUN:-0}" == "1" ]]; then
     printf '%q ' "${CMD[@]}"
