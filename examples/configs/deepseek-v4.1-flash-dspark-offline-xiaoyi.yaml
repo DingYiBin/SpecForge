@@ -1,0 +1,74 @@
+# DeepSeek-V4.1 Flash DSpark offline training on the xiaoyi response capture.
+#
+# Target features were captured from the V4.1 w4a8 checkpoint with
+# scripts/capture_dsv41_xiaoyi_offline.py (response-only windows, 128 target
+# context tokens before the answer, default 1024-token window).  The trainer
+# loads only the frozen target embed/head and the three mtp.* DSpark layers;
+# it does not build the 40-layer target decoder.
+#
+# Run from the SpecForge repository root on the 16-die A3 node:
+#   export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+#   export HCCL_SOCKET_IFNAME=enp23s0f3
+#   export HCCL_CONNECT_TIMEOUT=7200
+#   export HCCL_EXEC_TIMEOUT=7200
+#   export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
+#   specforge train -c examples/configs/deepseek-v4.1-flash-dspark-offline-xiaoyi.yaml
+
+model:
+  target_model_path: "/mnt/paas/kubernetes/kubelet/tmpModel/DeepSeek-V4.1-Flash-1214-w4a8-wo_b_w8"
+  draft_model_config: "configs/deepseek-v4.1-flash-dspark.json"
+  draft_checkpoint_path: "/mnt/paas/kubernetes/kubelet/tmpModel/DeepSeek-V4.1-Flash-1214-w4a8-wo_b_w8"
+  embedding_key: "embed.weight"
+  lm_head_key: "head.weight"
+  torch_dtype: "bfloat16"
+  trust_remote_code: true
+  # NPU memory envelope: smaller MoE FSDP units and chunked dense attention.
+  moe_train_group_size: 16
+  attention_chunk_size: 64
+
+data:
+  # Directory of specforge_hidden_states_v1 .ckpt files produced by
+  # scripts/capture_dsv41_xiaoyi_offline.py.
+  hidden_states_path: "/mnt/paas/kubernetes/kubelet/d00646319/zhongkong/dsv41-xiaoyi-dspark-offline"
+  max_length: 1024
+  dspark_supervision: "response"
+  offline_shuffle: true
+  cache_dir: "./cache"
+  # DSpark's loader default is 8; lower it if host CPU/IO is contended.
+  dataloader_num_workers: 8
+
+training:
+  strategy: "dspark"
+  num_epochs: 1
+  batch_size: 1
+  accumulation_steps: 1
+  fsdp_sharding: "FULL_SHARD"
+  learning_rate: 1.0e-5
+  warmup_ratio: 0.0
+  max_grad_norm: 0.5
+  attention_backend: "eager"
+  activation_checkpointing: "attention"
+  tp_size: 1
+  num_anchors: 64
+  dspark_loss_mode: "original"
+  # Original DSpark objective: CE 0.1 + L1 0.9 + confidence 1.0.
+  # To reproduce the previous online pure-L1 setting instead, override
+  # training.dspark_ce_loss_alpha=0 training.dspark_l1_loss_alpha=1.
+  dspark_ce_loss_alpha: 0.1
+  dspark_l1_loss_alpha: 0.9
+  dspark_confidence_head_alpha: 1.0
+  dspark_opd_loss_alpha: 0.0
+  save_interval: 1000
+  max_checkpoints: 2
+  log_interval: 50
+  dist_timeout: 120
+  seed: 42
+
+run_id: "dsv41-xiaoyi-dspark-offline"
+output_dir: "./outputs/dsv41-xiaoyi-dspark-offline"
+
+deployment:
+  mode: "local_colocated"
+  trainer:
+    nnodes: 1
+    nproc_per_node: 16
