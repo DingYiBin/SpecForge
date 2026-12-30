@@ -61,7 +61,11 @@ training:
   save_interval: 1000
   max_checkpoints: 2
   log_interval: 50
-  dist_timeout: 120
+  # Checkpoint files are large (the full draft state is ~27 GB plus per-rank
+  # optimizer shards), so do not use a short collective timeout at the 1000-step
+  # save.  Also export HCCL_CONNECT_TIMEOUT=7200 / HCCL_EXEC_TIMEOUT=7200 as
+  # noted above; the HCCL socket timeout is separate from this PyTorch timeout.
+  dist_timeout: 3600
   seed: 42
 
 run_id: "dsv41-xiaoyi-dspark-offline"
